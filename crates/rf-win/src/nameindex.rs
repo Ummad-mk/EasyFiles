@@ -999,14 +999,18 @@ impl Index {
 
     /// Which distinct names match `pattern`: a bit per name (see [`Self::search`]).
     fn name_matches(&self, pattern: &str) -> (Vec<u64>, bool) {
+        self.name_matches_until(pattern, &|| false)
+    }
+
+    fn name_matches_until(&self, pattern: &str, stop: &(dyn Fn() -> bool + Sync)) -> (Vec<u64>, bool) {
         let m = Matcher::new(pattern);
         let ascii = pattern.trim().to_ascii_lowercase();
         // (the plain-bytes search is for a plain part of a name only: not a pattern, not a text with `ext:` words)
         let fast = !ascii.is_empty() && ascii.is_ascii() && !ascii.contains(['*', '?']) && !matches!(m, Matcher::Ext(..));
         let needle = ascii.as_bytes();
-        let threads = std::thread::available_parallelism().map_or(4, |t| t.get()).clamp(1, 16);
-        // each different name once: which ones match (a bit per name)
+        // Small indexes spend more time starting workers than scanning names.
         let names = self.names.len();
+        let threads = std::thread::available_parallelism().map_or(4, |t| t.get()).min(names.div_ceil(32_768).clamp(1, 16));
         let mut matched = vec![0u64; names.div_ceil(64)];
         let any = AtomicBool::new(false);
         // whole 64-bit words per thread: each owns its part of the bit set
@@ -1017,6 +1021,9 @@ impl Index {
                 s.spawn(move || {
                     let lo = t * words_per * 64;
                     for (w, word) in out.iter_mut().enumerate() {
+                        if w % 16 == 0 && stop() {
+                            break;
+                        }
                         for b in 0..64 {
                             let k = lo + w * 64 + b;
                             if k >= names {
@@ -1061,6 +1068,19 @@ impl Index {
         max: usize,
         rank: &(dyn Fn(&str) -> Option<i32> + Sync),
     ) -> Option<Vec<(i32, PathBuf, bool)>> {
+        self.search_ranked_entries_until(pattern, under, include_hidden, dirs_only, max, rank, &|| false)
+    }
+
+    pub(crate) fn search_ranked_entries_until(
+        &self,
+        pattern: &str,
+        under: Option<&Path>,
+        include_hidden: bool,
+        dirs_only: bool,
+        max: usize,
+        rank: &(dyn Fn(&str) -> Option<i32> + Sync),
+        stop: &(dyn Fn() -> bool + Sync),
+    ) -> Option<Vec<(i32, PathBuf, bool)>> {
         let under = match under {
             Some(p) => {
                 if p.ancestors().take_while(|a| a.starts_with(&self.root) && *a != self.root.as_path()).any(skipped) {
@@ -1070,16 +1090,24 @@ impl Index {
             }
             None => None,
         };
-        let (matched, any) = self.name_matches(pattern);
-        if !any {
+        let (matched, any) = self.name_matches_until(pattern, stop);
+        if !any || stop() {
             return Some(Vec::new());
         }
-        Some(self.best_of(&matched, under, include_hidden, dirs_only, max, rank))
+        Some(self.best_of(&matched, under, include_hidden, dirs_only, max, rank, stop))
     }
 
     /// Like [`Self::search_ranked`] with no pattern before it: `rank` is asked about every different name, so it has to be quick
     /// to say no (HyperSearch's names that are nearly what was typed, `rf_core::loose`).
     pub fn search_every_name(&self, under: Option<&Path>, include_hidden: bool, max: usize, rank: &(dyn Fn(&str) -> Option<i32> + Sync)) -> Option<Vec<(i32, PathBuf)>> {
+        self.search_every_name_until(under, include_hidden, max, rank, &|| false)
+            .map(|hits| hits.into_iter().map(|(sc, p, _)| (sc, p)).collect())
+    }
+
+    pub(crate) fn search_every_name_until(
+        &self, under: Option<&Path>, include_hidden: bool, max: usize,
+        rank: &(dyn Fn(&str) -> Option<i32> + Sync), stop: &(dyn Fn() -> bool + Sync),
+    ) -> Option<Vec<(i32, PathBuf, bool)>> {
         let under = match under {
             Some(p) => Some(self.node_of(p)?),
             None => None,
@@ -1089,15 +1117,15 @@ impl Index {
         if let (Some(last), rest @ 1..) = (all.last_mut(), names % 64) {
             *last = (1 << rest) - 1;
         }
-        Some(self.best_of(&all, under, include_hidden, false, max, rank).into_iter().map(|(sc, p, _)| (sc, p)).collect())
+        Some(self.best_of(&all, under, include_hidden, false, max, rank, stop))
     }
 
     /// The entries of the best names among `matched` (a bit per name), best first.
-    fn best_of(&self, matched: &[u64], under: Option<u32>, include_hidden: bool, dirs_only: bool, max: usize, rank: &(dyn Fn(&str) -> Option<i32> + Sync)) -> Vec<(i32, PathBuf, bool)> {
-        // score the matching names, keep the best few hundred (a common fragment matches tens
-        // of thousands; the best are what is shown)
+    fn best_of(&self, matched: &[u64], under: Option<u32>, include_hidden: bool, dirs_only: bool, max: usize, rank: &(dyn Fn(&str) -> Option<i32> + Sync), stop: &(dyn Fn() -> bool + Sync)) -> Vec<(i32, PathBuf, bool)> {
+        // Each worker needs only its own best candidates to contribute to the overall best.
         const KEEP_NAMES: usize = 600;
-        let threads = std::thread::available_parallelism().map_or(4, |t| t.get()).clamp(1, 16);
+        let threads = std::thread::available_parallelism().map_or(4, |t| t.get())
+            .min(self.parent.len().div_ceil(32_768).clamp(1, 16));
         // a run of names per thread (one letter matches most names), joined back in name order so
         // that the sort below keeps the very names it kept on one thread
         let per_w = matched.len().div_ceil(threads).max(1);
@@ -1106,6 +1134,9 @@ impl Index {
             for (c, (words, scored)) in matched.chunks(per_w).zip(parts.iter_mut()).enumerate() {
                 s.spawn(move || {
                     for (i, &word) in words.iter().enumerate() {
+                        if i % 16 == 0 && stop() {
+                            break;
+                        }
                         let w = c * per_w + i;
                         let mut bits = word;
                         while bits != 0 {
@@ -1114,6 +1145,10 @@ impl Index {
                             let k = (w * 64 + b) as u32;
                             if let Some(sc) = rank(std::str::from_utf8(self.names.get(k)).unwrap_or("")) {
                                 scored.push((sc, k));
+                                if scored.len() == KEEP_NAMES * 4 {
+                                    scored.select_nth_unstable_by_key(KEEP_NAMES, |&(score, name)| (std::cmp::Reverse(score), name));
+                                    scored.truncate(KEEP_NAMES);
+                                }
                             }
                         }
                     }
@@ -1121,10 +1156,12 @@ impl Index {
             }
         });
         let mut scored = parts.concat();
-        if scored.is_empty() {
+        if scored.is_empty() || stop() {
             return Vec::new();
         }
-        scored.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        if scored.len() > KEEP_NAMES {
+            scored.select_nth_unstable_by_key(KEEP_NAMES, |&(score, name)| (std::cmp::Reverse(score), name));
+        }
         scored.truncate(KEEP_NAMES);
         let mut score_of: HashMap<u32, i32> = HashMap::with_capacity(scored.len());
         // a bit per kept name: most entries are passed over without a look into the map
@@ -1136,6 +1173,7 @@ impl Index {
         let n = self.parent.len();
         let per = n.div_ceil(threads).max(1);
         let found = Mutex::new(Vec::<(i32, u32, u32)>::new());
+        let batch = max.saturating_mul(4).max(256);
         std::thread::scope(|s| {
             for t in 0..threads {
                 let (lo, hi) = (t * per, ((t + 1) * per).min(n));
@@ -1146,6 +1184,9 @@ impl Index {
                 s.spawn(move || {
                     let mut hits = Vec::new();
                     for i in lo.max(1)..hi {
+                        if i % 1024 == 0 && stop() {
+                            break;
+                        }
                         let f = self.flags[i];
                         if f & REMOVED != 0 || (dirs_only && f & DIR == 0) {
                             continue;
@@ -1157,12 +1198,19 @@ impl Index {
                         let Some(&sc) = score_of.get(&id) else { continue };
                         if self.valid(i as u32, include_hidden, under) {
                             hits.push((sc, self.depth(i as u32), i as u32));
+                            if hits.len() == batch {
+                                keep_best_hits(&mut hits, max);
+                            }
                         }
                     }
+                    keep_best_hits(&mut hits, max);
                     found.lock().unwrap().extend(hits);
                 });
             }
         });
+        if stop() {
+            return Vec::new();
+        }
         let mut hits = found.into_inner().unwrap();
         keep_best_hits(&mut hits, max);
         hits.into_iter().map(|(sc, _, i)| (sc, self.path(i), self.flags[i as usize] & DIR != 0)).collect()

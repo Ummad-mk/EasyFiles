@@ -2335,8 +2335,13 @@ pub fn main() {
             cx.set_quit_mode(QuitMode::Explicit);
             return;
         }
-        // (every process with a file window looks, not only the first one: its menus have the row as well)
-        cx.background_spawn(async { ctx_menu::find_rustytree() }).detach();
+        // The optional disk-usage add-on need not compete with the first folder or a search-only launch.
+        if !quick_search {
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+                cx.background_executor().spawn(async { ctx_menu::find_rustytree() }).await;
+            }).detach();
+        }
         background::allow_main_services_promotion(promotable_primary);
         // Leave picker startup alone until a main window opens or the last picker closes (#1955).
         if background::should_activate_main_services_at_start(pick.is_some(), quick_search) {

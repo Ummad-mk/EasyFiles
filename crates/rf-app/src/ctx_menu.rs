@@ -855,6 +855,17 @@ impl FolderView {
             }
             None => {}
         }
+        if !in_archive && self.selected_are_dirs() && items.iter().all(|path| {
+            crate::bookmarks::local_path(&path.to_string_lossy()).is_some() && !rf_win::ftp::is_remote(path)
+        }) {
+            let folders = items.to_vec();
+            v.push(Item::action(t!("Yer imlerine ekle"), icon(L::Bookmark), move |_, cx| {
+                crate::bookmarks::add_paths(cx, folders.clone());
+                if !cx.global::<crate::settings::Settings>().bookmarks_bar {
+                    crate::settings::update(cx, |settings| settings.bookmarks_bar = true);
+                }
+            }));
+        }
         // a folder of the user's own in the sidebar's Drives section (issue 408)
         if full && single_dir && crate::archive_view::split(&target_dir).is_none() && target_dir.parent().is_some() {
             let d = target_dir.clone();

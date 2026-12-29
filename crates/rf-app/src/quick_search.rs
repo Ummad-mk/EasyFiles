@@ -12,7 +12,10 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+
+use futures::StreamExt as _;
 use std::time::{Duration, Instant, SystemTime};
 
 use rf_ui::{Icon, IconName as L, tokens::icon};
@@ -51,7 +54,7 @@ const TITLE_H: f32 = 28.;
 /// How long a typed command waits for the folder of the Explorer window in front.
 const OUTSIDE_WAIT: Duration = Duration::from_secs(1);
 /// How long the window waits for the recent list before it opens without it.
-const FIRST_LIST_WAIT: Duration = Duration::from_millis(30);
+const TYPO_BUDGET: Duration = Duration::from_millis(90);
 /// What a match on an app's program file name is worth less than the same match on its display name.
 const FILE_NAME_MATCH: i32 = 60;
 /// A run command's rank: under an app whose own name is exactly the query (1000), above every other app.
@@ -1201,7 +1204,66 @@ fn near_paths(query: &str) -> Vec<Item> {
 
 /// Searches every source for `query` (blocks: run off the UI thread).
 /// `here`: the folder the commands are for, when they are on (`Settings::quick_search_commands`); `None` in it: no folder is open.
+#[cfg(test)]
 fn search(query: &str, engine: WebSearch, with_bookmarks: bool, index_on: bool, show_recent: bool, here: Option<Option<&commands::Here>>) -> Found {
+    search_staged(query, SearchOptions { engine, with_bookmarks, index_on, show_recent, here, saved: &[] }, &|| false, |_| {})
+}
+
+struct SearchOptions<'a> {
+    engine: WebSearch,
+    with_bookmarks: bool,
+    index_on: bool,
+    show_recent: bool,
+    here: Option<Option<&'a commands::Here>>,
+    saved: &'a [crate::bookmarks::Bookmark],
+}
+
+#[derive(Default)]
+struct FileFilters<'a> {
+    words: String,
+    extension: Option<&'a str>,
+    folders: bool,
+}
+
+impl<'a> FileFilters<'a> {
+    fn parse(query: &'a str) -> Self {
+        let mut filters = Self::default();
+        let mut words = Vec::new();
+        for word in query.split_whitespace() {
+            if word.eq_ignore_ascii_case("kind:folder") {
+                filters.folders = true;
+            } else if let Some((prefix, ext)) = word.split_once(':')
+                && prefix.eq_ignore_ascii_case("ext")
+                && !ext.is_empty()
+                && ext.bytes().all(|c| c.is_ascii_alphanumeric())
+            {
+                filters.extension = Some(ext);
+            } else {
+                words.push(word);
+            }
+        }
+        if filters.active() {
+            filters.words = words.join(" ");
+        }
+        filters
+    }
+
+    fn active(&self) -> bool {
+        self.folders || self.extension.is_some()
+    }
+
+    fn matches_name(&self, name: &str) -> bool {
+        self.extension.is_none_or(|wanted| {
+            Path::new(name).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case(wanted))
+        })
+    }
+}
+
+fn search_staged(
+    query: &str, options: SearchOptions<'_>, stop: &(dyn Fn() -> bool + Sync),
+    mut publish: impl FnMut(Vec<Item>),
+) -> Found {
+    let SearchOptions { engine, with_bookmarks, index_on, show_recent, here, saved } = options;
     if let Some(url) = direct_web_url(query) {
         let item = Item { title: url.clone(), detail: t!("Tarayıcıda aç").to_string(), target: Target::Url { url }, section: Section::Web, score: 0 };
         return Found { items: vec![item], index_building: false, index_off: false };
@@ -1222,22 +1284,45 @@ fn search(query: &str, engine: WebSearch, with_bookmarks: bool, index_on: bool, 
     if commands.alone {
         return Found { items: commands.rows, index_building: false, index_off: false };
     }
-    let mut local = search_local(query, engine, with_bookmarks);
-    let mut files = search_files(query, index_on);
-    let answer = crate::calc::answer(query);
+    if let Some(answer) = crate::calc::answer(query) {
+        return Found { items: vec![calc_item(answer)], index_building: false, index_off: false };
+    }
+
+    if FileFilters::parse(query).active() {
+        let files = search_files_until(query, index_on, stop);
+        return Found { items: overlay_results(files.items), index_building: files.index_building, index_off: files.index_off };
+    }
+    if stop() {
+        return Found { items: Vec::new(), index_building: false, index_off: !index_on };
+    }
+    let mut local = search_local(query, engine, false);
+    local.extend(saved_bookmark_items(saved, query));
+    publish(overlay_results(merge(query, local.clone(), Vec::new())));
+    if stop() {
+        return Found { items: local, index_building: false, index_off: !index_on };
+    }
+
+    let mut files = search_files_until(query, index_on, stop);
+    files.items.retain(|file| !local.iter().any(|item| item.section == Section::Bookmarks && item.target.key() == file.target.key()));
+    if with_bookmarks && !stop() {
+        let (_, lift) = lifts(query);
+        local.extend(browser_bookmark_items(&fold(query.trim()), &lift));
+    }
     // the apps stand above the files: one that is only nearly what was typed comes when nothing at all is exactly it
-    if !files.exact && answer.is_none() && local.iter().all(|i| i.section == Section::Web) {
+    if !stop() && !files.exact && local.iter().all(|i| i.section == Section::Web) {
         local.splice(0..0, near_apps(query, files.near));
     }
-    // the "*" of a multiplication is not a wildcard: what the index matched with it is noise
-    if answer.is_some() && query.contains('*') {
-        files.items.clear();
-    }
-    let mut items = commands::with(commands, merge(query, local, files.items));
-    if let Some(result) = answer {
-        items.insert(0, calc_item(result));
-    }
+    let items = commands::with(commands, overlay_results(merge(query, local, files.items)));
     Found { items, index_building: files.index_building, index_off: files.index_off }
+}
+
+fn overlay_results(mut items: Vec<Item>) -> Vec<Item> {
+    if let Some(first) = items.first_mut()
+        && matches!(first.section, Section::Apps | Section::Settings | Section::Files | Section::Bookmarks)
+    {
+        first.section = Section::Best;
+    }
+    items
 }
 
 /// The row of a typed calculation's answer.
@@ -1280,17 +1365,6 @@ pub(crate) fn recent() -> Vec<Item> {
 
 /// The list for the window's first frame, or `None` when it is not there within `limit`: a file on a sleeping or network drive, or the
 /// very first list of the apps, must not hold the window back. `read` runs on a thread of its own, as [`recent`] may block.
-fn list_within(limit: Duration, read: impl FnOnce() -> Vec<Item> + Send + 'static) -> Option<Vec<Item>> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = tx.send(read());
-    });
-    rx.recv_timeout(limit).ok()
-}
-
-/// The Recycle Bin as a search result when the query matches its name: the interface language's
-/// name, and the English and Turkish names beside it, so "recycle" finds it in any language.
-/// `q` is folded, as in [`search_local`].
 fn recycle_bin_item(q: &str, lift: &impl Fn(&Target) -> i32) -> Option<Item> {
     let title = t!("Geri dönüşüm kutusu");
     let s = [title, "Recycle Bin", "Geri dönüşüm kutusu"].iter().filter_map(|name| score_with(name, q, true)).max()?;
@@ -1355,21 +1429,43 @@ pub(crate) fn search_local_with(query: &str, engine: WebSearch, with_bookmarks: 
     }
     // Windows' settings and tools, from Windows' own catalogue (read in the background the first time: no rows until it is there)
     items.extend(crate::settings_rows::find(&q, &lift));
-    // bookmarks
     if with_bookmarks {
-        let mut b: Vec<Item> = bookmarks()
-            .iter()
-            .filter_map(|bm| {
-                let host = bm.url.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("").trim_start_matches("www.");
-                let s = score(&bm.name, &q).or_else(|| score(host, &q).map(|s| s - 100))?;
-                let t = Target::Url { url: bm.url.clone() };
-                Some(Item { score: s + lift(&t), title: bm.name.clone(), detail: host.to_string(), section: Section::Bookmarks, target: t })
-            })
-            .collect();
-        b.sort_by_key(|i| std::cmp::Reverse(i.score));
-        items.extend(b.into_iter().take(MAX_BOOKMARKS));
+        items.extend(browser_bookmark_items(&q, &lift));
     }
     items.extend(web_item(query, engine));
+    items
+}
+
+fn browser_bookmark_items(query: &str, lift: &impl Fn(&Target) -> i32) -> Vec<Item> {
+    let mut items: Vec<_> = bookmarks()
+        .iter()
+        .filter_map(|bm| {
+            let host = bm.url.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("").trim_start_matches("www.");
+            let score = score(&bm.name, query).or_else(|| score(host, query).map(|score| score - 100))?;
+            let target = Target::Url { url: bm.url.clone() };
+            Some(Item { score: score + lift(&target), title: bm.name.clone(), detail: host.to_string(), section: Section::Bookmarks, target })
+        })
+        .collect();
+    items.sort_by_key(|item| std::cmp::Reverse(item.score));
+    items.truncate(MAX_BOOKMARKS);
+    items
+}
+
+fn saved_bookmark_items(saved: &[crate::bookmarks::Bookmark], query: &str) -> Vec<Item> {
+    let query = fold(query.trim());
+    let mut items: Vec<_> = crate::quick_jump::local_bookmarks(saved).into_iter().filter_map(|bookmark| {
+        let score = score(&bookmark.name, &query).or_else(|| score(&file_name(&bookmark.path), &query))?;
+        let detail = bookmark.path.parent().map(|parent| parent.display().to_string()).unwrap_or_default();
+        Some(Item {
+            target: Target::Path { path: bookmark.path, dir: false },
+            title: bookmark.name,
+            detail,
+            section: Section::Bookmarks,
+            score,
+        })
+    }).collect();
+    items.sort_by_key(|item| std::cmp::Reverse(item.score));
+    items.truncate(MAX_BOOKMARKS);
     items
 }
 
@@ -1421,8 +1517,14 @@ pub(crate) fn set_file_search_options(include_hidden: bool, result_limit: usize,
 }
 
 pub(crate) fn search_files(query: &str, index_on: bool) -> FilesFound {
-    let limit = FILE_RESULT_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
-    let q = fold(query.trim());
+    search_files_until(query, index_on, &|| false)
+}
+
+fn search_files_until(query: &str, index_on: bool, stop: &(dyn Fn() -> bool + Sync)) -> FilesFound {
+    let limit = FILE_RESULT_LIMIT.load(Ordering::Relaxed);
+    let filters = FileFilters::parse(query);
+    let matches = if filters.active() { filters.words.as_str() } else { query };
+    let q = fold(matches.trim());
     let (used, lift) = lifts(query);
     let mut index_building = false;
     let status = rf_win::indexer::status();
@@ -1432,21 +1534,31 @@ pub(crate) fn search_files(query: &str, index_on: bool) -> FilesFound {
         index_building = true;
     }
     // a wildcard query ("*.psd") is the index's glob: its hits all match equally
-    let glob = query.contains(['*', '?']);
-    let mut hits: Vec<(i32, PathBuf)> = Vec::new();
+    let glob = matches.contains(['*', '?']);
+    let wildcard = filters.extension.map(|ext| format!("*.{ext}"));
+    let pattern = if matches.is_empty() { wildcard.as_deref().unwrap_or("*") } else { index_query(matches) };
+    let rank = |name: &str| {
+        if !filters.matches_name(name) {
+            return None;
+        }
+        if glob || q.is_empty() { Some(500) } else { file_score(name, &q) }
+    };
+    let mut hits: Vec<(i32, PathBuf, bool)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let mut add = |p: PathBuf, hits: &mut Vec<(i32, PathBuf)>| {
+    let mut add = |p: PathBuf, dir: bool, hits: &mut Vec<(i32, PathBuf, bool)>| {
         if !seen.insert(p.clone()) {
             return;
         }
-        let s = if glob { Some(500) } else { file_score(&file_name(&p), &q) };
-        if let Some(s) = s {
+        if let Some(s) = rank(&file_name(&p)) {
             // a shallower path is likelier what is meant
             let depth = p.components().count() as i32;
-            hits.push((s - depth * 4, p));
+            hits.push((s - depth * 4, p, dir));
         }
     };
-    for (root, state, _, _) in status {
+    for (root, state, _, _) in &status {
+        if stop() {
+            break;
+        }
         match state {
             rf_win::indexer::State::Ready => {}
             rf_win::indexer::State::Building => {
@@ -1457,21 +1569,28 @@ pub(crate) fn search_files(query: &str, index_on: bool) -> FilesFound {
         }
         // the best names first, whatever their place in the index (a common fragment matches
         // tens of thousands of files)
-        let rank = |name: &str| if glob { Some(500) } else { file_score(name, &q) };
-        let hidden = INCLUDE_HIDDEN.load(std::sync::atomic::Ordering::Relaxed);
-        if let Some(found) = rf_win::indexer::search_ranked(index_query(query), &root, hidden, MAX_FILE_RESULT_LIMIT, &rank) {
-            for (_, p) in found {
-                add(p, &mut hits);
+        let hidden = INCLUDE_HIDDEN.load(Ordering::Relaxed);
+        if let Some(found) = rf_win::indexer::search_entries_until(Some(pattern), root, hidden, filters.folders, MAX_FILE_RESULT_LIMIT, &rank, stop) {
+            for (_, path, dir) in found {
+                add(path, dir, &mut hits);
             }
         }
     }
-    for path in matching_history(&used, query) {
-        if path.exists() {
-            add(path.clone(), &mut hits);
+    drop(add);
+    for path in matching_history(&used, query).take(limit) {
+        if stop() {
+            break;
+        }
+        if !seen.contains(path) && let Some(score) = rank(&file_name(path))
+            && let Ok(metadata) = std::fs::metadata(path)
+            && (!filters.folders || metadata.is_dir())
+        {
+            seen.insert(path.clone());
+            hits.push((score - path.components().count() as i32 * 4, path.clone(), metadata.is_dir()));
         }
     }
-    let row = |(s, p): (i32, PathBuf)| {
-        let target = Target::Path { path: p.clone(), dir: false };
+    let row = |(s, p, dir): (i32, PathBuf, bool)| {
+        let target = Target::Path { path: p.clone(), dir };
         Item { score: s + lift(&target), title: file_name(&p), detail: p.parent().map(|d| d.display().to_string()).unwrap_or_default(), section: Section::Files, target }
     };
     let mut f: Vec<Item> = hits.into_iter().map(row).collect();
@@ -1479,19 +1598,20 @@ pub(crate) fn search_files(query: &str, index_on: bool) -> FilesFound {
     f.truncate(limit);
     let exact = !f.is_empty();
     let mut nearest = None;
-    // the rows left: names that are nearly what was typed. WHY only then: they cost a look at every name there is, and with enough
-    // names that hold the text as it was typed nobody misses them.
-    if let Some(near) = near_query(query, typos_wanted()).filter(|_| f.len() < limit) {
+    // A typo pass looks at every name. Give exact matches priority and cap the time spent looking for alternatives.
+    if let Some(near) = near_query(query, typos_wanted()).filter(|_| !filters.active() && !exact && !stop()) {
         let hidden = INCLUDE_HIDDEN.load(std::sync::atomic::Ordering::Relaxed);
         // (a name that matches as typed is in the list already)
         let rank = |name: &str| near.rank(name).filter(|_| file_score(name, &q).is_none());
-        let mut n: Vec<Item> = rf_win::indexer::status()
-            .into_iter()
+        let until = Instant::now() + TYPO_BUDGET;
+        let expired = || stop() || Instant::now() >= until;
+        let mut n: Vec<Item> = status.into_iter()
             .filter(|(_, state, _, _)| *state == rf_win::indexer::State::Ready)
-            .filter_map(|(root, _, _, _)| rf_win::indexer::search_every_name(&root, hidden, limit, &rank))
+            .take_while(|_| !expired())
+            .filter_map(|(root, _, _, _)| rf_win::indexer::search_entries_until(None, &root, hidden, false, limit, &rank, &expired))
             .flatten()
-            .filter(|(_, p)| seen.insert(p.clone()))
-            .map(|(s, p)| (s * 4 - p.components().count() as i32 * 4, p))
+            .filter(|(_, p, _)| seen.insert(p.clone()))
+            .map(|(s, p, dir)| (s * 4 - p.components().count() as i32 * 4, p, dir))
             .map(row)
             .collect();
         n.sort_by_key(|i| std::cmp::Reverse(i.score));
@@ -1499,11 +1619,6 @@ pub(crate) fn search_files(query: &str, index_on: bool) -> FilesFound {
         nearest = n.iter().filter_map(|i| near.rank(&i.title)).max();
         // (after every name that matches, whatever its own score)
         f.extend(n);
-    }
-    for i in &mut f {
-        if let Target::Path { path, dir } = &mut i.target {
-            *dir = std::fs::metadata(&*path).is_ok_and(|m| m.is_dir());
-        }
     }
     FilesFound { items: f, exact, near: nearest, index_building, index_off }
 }
@@ -1597,13 +1712,12 @@ pub(crate) fn merge_with(weights: &HashMap<String, f64>, local: Vec<Item>, files
 
 struct Host {
     window: Option<WindowHandle<QuickSearch>>,
-    images: Option<Entity<ImageCache>>,
 }
 impl Global for Host {}
 
 fn host(cx: &mut App) -> &mut Host {
     if !cx.has_global::<Host>() {
-        cx.set_global(Host { window: None, images: None });
+        cx.set_global(Host { window: None });
     }
     cx.global_mut::<Host>()
 }
@@ -1674,14 +1788,7 @@ pub fn toggle(cx: &mut App) {
     rf_win::indexer::wake();
     let here = commands::Here::of(cx);
     let outside = if here.is_none() { commands::Here::window_outside(cx) } else { None };
-    let images = match host(cx).images.clone() {
-        Some(i) => i,
-        None => {
-            let i = cx.new(ImageCache::new);
-            host(cx).images = Some(i.clone());
-            i
-        }
-    };
+    let images = cx.new(ImageCache::new);
     // centered on the screen under the pointer, in its upper part (where the eyes are)
     let work = rf_win::look::win::work_area_at_cursor();
     let bar = cx.try_global::<Settings>().is_some_and(|s| s.quick_search_bar);
@@ -1692,10 +1799,9 @@ pub fn toggle(cx: &mut App) {
     } else {
         (point(px(work[0] + (work[2] - WIDTH) / 2.), px(work[1] + work[3] * 0.22)), (work[3] * 0.78 - 24.).max(200.))
     };
-    // The recent list is read before the window is made, and the window opens as tall as it: opened with the search box alone, it
-    // showed an empty box of the full height for a frame or two while it grew. The bar opens with an animation of its own.
+    // Show the field before reading recents so opening search never waits for a disk or the shell.
     let show_recent = cx.try_global::<Settings>().is_some_and(|s| s.quick_search_recent);
-    let ready = if bar || !show_recent { None } else { list_within(FIRST_LIST_WAIT, recent) };
+    let ready = (!show_recent).then(Vec::new);
     let first = if bar {
         size(px(bar_look::WIDTH + 2. * bar_look::MARGIN), px(bar_look::FIELD_H + 2. * bar_look::MARGIN))
     } else {
@@ -1840,7 +1946,16 @@ pub struct QuickSearch {
     /// The folder of the desktop or the Explorer window in front is being asked for; Enter waits, "mkdir name" would search the web.
     asking: Option<Task<()>>,
     _search: Option<Task<()>>,
+    search_stop: Option<StopSearch>,
     _subs: Vec<Subscription>,
+}
+
+struct StopSearch(Arc<AtomicBool>);
+
+impl Drop for StopSearch {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 impl QuickSearch {
@@ -1851,6 +1966,7 @@ impl QuickSearch {
             if let InputEvent::Change = ev {
                 // typed into while it still opens: the card is there at once, so that the letters are seen
                 this.opening = None;
+                this.pending = None;
                 this.run_search(cx);
             }
         })];
@@ -1897,6 +2013,8 @@ impl QuickSearch {
             }
         }));
         subs.push(cx.observe(&images, |_, _, cx| cx.notify()));
+        crate::bookmarks::items(cx);
+        subs.push(cx.observe_global::<crate::bookmarks::Bookmarks>(|this, cx| this.run_search(cx)));
         input.update(cx, |s, cx| s.focus(window, cx));
         let glass = glassy.then(|| crate::glass_watch::PopupGlass::start_panel(crate::look::window::hwnd_of(window), Palette::for_window(window).dark));
         let glass_watch = glass.is_some().then(|| crate::glass_watch::watch(cx, |this: &mut Self| this.glass.as_mut()));
@@ -1931,6 +2049,7 @@ impl QuickSearch {
             here,
             asking: None,
             _search: None,
+            search_stop: None,
             _subs: subs,
         };
         if let Some(window) = outside {
@@ -2014,32 +2133,63 @@ impl QuickSearch {
         let s = cx.global::<Settings>();
         let (engine, with_bookmarks, index_on, show_recent) = (s.web_search, s.quick_search_bookmarks, s.name_index, s.quick_search_recent);
         let (commands_on, here) = (s.quick_search_commands, self.here.clone());
-        let work = cx.background_spawn(async move { search(&query, engine, with_bookmarks, index_on, show_recent, commands_on.then_some(here.as_ref())) });
-        self._search = Some(cx.spawn(async move |this, cx| {
-            let found = work.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.generation != generation {
-                    return;
-                }
-                this.items = found.items;
-                this.index_building = found.index_building;
-                this.index_off = found.index_off;
-                this.items_generation = generation;
-                this.selected = 0;
-                this.reveal = true;
-                this.follow_preview(cx);
-                cx.notify();
-                if std::mem::take(&mut this.preview_wanted) && !this.previewing {
-                    let held = this.preview_held;
-                    this.toggle_preview(cx);
-                    this.preview_held = held;
-                }
-                if let Some(how) = this.pending.take() {
-                    // (kept once more while the folder of a command is not known yet)
-                    this.activate(how, cx);
+        let saved = crate::bookmarks::items(cx);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.search_stop = Some(StopSearch(Arc::clone(&cancel)));
+        let (send, mut results) = futures::channel::mpsc::unbounded();
+        let work = cx.background_spawn(async move {
+            let stopped = || cancel.load(Ordering::Relaxed);
+            let options = SearchOptions { engine, with_bookmarks, index_on, show_recent, here: commands_on.then_some(here.as_ref()), saved: &saved };
+            let found = search_staged(&query, options, &stopped, |items| {
+                if !stopped() && !items.is_empty() {
+                    let found = Found { items, index_building: false, index_off: false };
+                    let _ = send.unbounded_send((found, false));
                 }
             });
+            if !stopped() {
+                let _ = send.unbounded_send((found, true));
+            }
+        });
+        self._search = Some(cx.spawn(async move |this, cx| {
+            let _work = work;
+            while let Some((found, finished)) = results.next().await {
+                let result = this.update(cx, |this, cx| {
+                    if this.generation == generation {
+                        this.apply_results(found, finished, cx);
+                    }
+                });
+                if result.is_err() || finished {
+                    break;
+                }
+            }
         }));
+    }
+
+    fn apply_results(&mut self, found: Found, finished: bool, cx: &mut Context<Self>) {
+        let selected = if self.items_generation == self.generation {
+            self.items.get(self.selected).map(|item| item.target.key())
+        } else {
+            None
+        };
+        self.items = found.items;
+        self.index_building = found.index_building;
+        self.index_off = found.index_off;
+        self.items_generation = self.generation;
+        self.selected = selected.and_then(|key| self.items.iter().position(|item| item.target.key() == key)).unwrap_or(0);
+        self.reveal = true;
+        self.follow_preview(cx);
+        cx.notify();
+        if !finished {
+            return;
+        }
+        if std::mem::take(&mut self.preview_wanted) && !self.previewing {
+            let held = self.preview_held;
+            self.toggle_preview(cx);
+            self.preview_held = held;
+        }
+        if let Some(how) = self.pending.take() {
+            self.activate(how, cx);
+        }
     }
 
     /// Enter (`how` = Open), Ctrl+Enter (ShowInFolder), Shift+Enter (Preview).
@@ -2170,11 +2320,23 @@ impl QuickSearch {
             }
             (Target::Path { path, dir: false }, How::Open) => {
                 let p = path.clone();
-                launch(move || {
-                    if let Err(e) = rf_win::openrules::open(&p) {
-                        log::warn!("quick search: open {}: {e:#}", p.display());
+                let guard = LaunchGuard::new();
+                cx.spawn(async move |_, cx| {
+                    let _guard = guard;
+                    let folder = cx.background_executor().spawn(async move {
+                        if p.is_dir() {
+                            Some(p.display().to_string())
+                        } else {
+                            if let Err(e) = rf_win::openrules::open(&p) {
+                                log::warn!("quick search: open {}: {e:#}", p.display());
+                            }
+                            None
+                        }
+                    }).await;
+                    if let Some(folder) = folder {
+                        let _ = cx.update(|cx| crate::workspace::route_ipc(folder, cx));
                     }
-                });
+                }).detach();
             }
             (Target::Url { url }, _) => open_url(url.clone()),
             (Target::Web { query }, _) => open_url(web_url(engine, query)),
@@ -2640,7 +2802,8 @@ impl Render for QuickSearch {
                     .items_center()
                     .rounded(if bar { px(bar_look::ROW_RADIUS) } else { theme::RADIUS_SM })
                     .when(sel && !bar, |d| d.bg(p.selection).child(theme::selection_pill(&p)))
-                    .when(bar, |d| d.border_1().border_color(if sel { p.accent.opacity(0.45) } else { transparent_black() }))
+                    .when(bar, |d| d.border_1().border_color(if sel { p.accent.opacity(0.65) } else { transparent_black() }))
+                    .when(sel && bar, |d| d.bg(p.selection))
                     .when(sel && bar, |d| d.bg(p.accent.opacity(0.14)))
                     // the bar has one marked row: the pointer moves the selection
                     .when(bar, |d| {
@@ -2748,7 +2911,12 @@ impl Render for QuickSearch {
         let vh = window.viewport_size().height;
         let max_h = self.max_h;
         // what is left for the list under the search box, the notes and the key hints
-        let notes = if self.index_building || self.index_off { 26. } else { 0. };
+        let no_matches = n == 0
+            && self.items_generation == self.generation
+            && !self.input.read(cx).value().trim().is_empty()
+            && !self.index_building
+            && !self.index_off;
+        let notes = if self.index_building || self.index_off || no_matches { 26. } else { 0. };
         // (at most LIST_ROWS rows tall, then it scrolls: with the number of files raised to 60 the window grew to most of the
         // screen's height, issue 2287)
         let list_max = if bar { list_height_under(max_h - bar_look::FIELD_H - bar_look::FOOTER_H - 3., notes, titles).min(bar_look::LIST_MAX) } else { list_height(max_h, notes, titles) };
@@ -2761,9 +2929,7 @@ impl Render for QuickSearch {
             tint.a = 1.;
         }
         let fill = self.glass.as_ref().map_or(tint, |g| p.popup_fill(rf_ui::look::Popup::Glass, Some(g)));
-        // the opening bar: the shape of this frame, for the height the window has by now
-        let card_h = f32::from(vh) - 2. * margin;
-        let shape = self.opening.and_then(|t| bar_look::opening(t.elapsed().as_secs_f32() * 1000., card_h));
+        let shape = self.opening.and_then(|t| bar_look::opening(t.elapsed().as_secs_f32() * 1000.));
         if shape.is_some() {
             window.request_animation_frame();
         } else {
@@ -2944,7 +3110,10 @@ impl Render for QuickSearch {
                                     )
                                 }),
                         )
-                        .when(n > 0 || self.index_building, |d| d.child(div().h(px(1.)).w_full().bg(p.divider)))
+                        .when(n > 0 || self.index_building || no_matches, |d| d.child(div().h(px(1.)).w_full().bg(p.divider)))
+                        .when(no_matches, |d| {
+                            d.child(div().px_4().py_2().text_xs().text_color(p.text_tertiary).child(t!("Aramanızla eşleşen sonuç yok")))
+                        })
                         .when(self.index_building, |d| {
                             d.child(div().px_4().pt_2().text_xs().text_color(p.text_tertiary).child(t!("Dosya dizini hazırlanıyor: bazı dosyalar henüz çıkmayabilir")))
                         })
@@ -2961,6 +3130,7 @@ impl Render for QuickSearch {
                             } else if !on_command {
                                 hints.push(t!("Ctrl+Enter: klasörde göster").into());
                                 hints.push(preview_hint.clone());
+                                hints.push(format!("{} {}", "\u{2192}", t!("İşlemler")).into());
                             }
                             if find_hint {
                                 hints.push(format!("Ctrl+F: {}", t!("Her yerde ara")).into());
@@ -3357,6 +3527,28 @@ mod tests {
         // and what is no drive path is left to the search
         assert!(paths("report").is_empty() && paths("50% off").is_empty() && paths(r"\\server\share\x").is_empty());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn file_filters_keep_the_name_and_match_extensions_without_case() {
+        let filters = super::FileFilters::parse("Quarterly report EXT:PDF kind:folder");
+        assert_eq!(filters.words, "Quarterly report");
+        assert!(filters.folders);
+        assert!(filters.matches_name("Report.PdF"));
+        assert!(!filters.matches_name("Report.pdf.backup"));
+        assert!(!super::FileFilters::parse("time: 10:30").active());
+    }
+
+    #[test]
+    fn saved_folder_bookmarks_match_their_display_names() {
+        let saved = [crate::bookmarks::Bookmark::Link {
+            name: "Tax records".into(),
+            target: r"C:\Work\Finance".into(),
+        }];
+        let hits = super::saved_bookmark_items(&saved, "tax");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "Tax records");
+        assert_eq!(hits[0].section, Section::Bookmarks);
     }
 
     #[test]

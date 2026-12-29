@@ -707,10 +707,19 @@ fn unused_for(after: Duration) -> bool {
 
 /// The index of a slot for a search, read again first when it was let go of. `None`: there is none, or it did not come in time.
 fn index_of(slot: &Slot) -> Option<RwLockReadGuard<'_, Option<Index>>> {
+    index_of_until(slot, &|| false)
+}
+
+fn index_of_until<'a>(slot: &'a Slot, stop: &dyn Fn() -> bool) -> Option<RwLockReadGuard<'a, Option<Index>>> {
     wake();
     let until = Instant::now() + SEARCH_WAIT;
-    loop {
-        let g = slot.index.try_read_until(until)?;
+    while !stop() {
+        let Some(g) = slot.index.try_read_until(until.min(Instant::now() + Duration::from_millis(10))) else {
+            if Instant::now() >= until {
+                return None;
+            }
+            continue;
+        };
         if g.is_some() {
             return Some(g);
         }
@@ -722,6 +731,7 @@ fn index_of(slot: &Slot) -> Option<RwLockReadGuard<'_, Option<Index>>> {
         wake();
         std::thread::sleep(Duration::from_millis(5));
     }
+    None
 }
 
 /// Saves the index and lets go of it. The journal position it is current with, or `None` when it could not be saved: then it stays.
@@ -819,6 +829,27 @@ pub fn search_ranked_entries(
     }
     let ix = index_of(&slot)?;
     ix.as_ref()?.search_ranked_entries(pattern, Some(under), include_hidden, dirs_only, max, rank)
+}
+
+/// Ranked HyperSearch hits, including folder flags, with cancellation during index wake and ranking.
+pub fn search_entries_until(
+    pattern: Option<&str>, under: &Path, include_hidden: bool, dirs_only: bool, max: usize,
+    rank: &(dyn Fn(&str) -> Option<i32> + Sync), stop: &(dyn Fn() -> bool + Sync),
+) -> Option<Vec<(i32, PathBuf, bool)>> {
+    let slot = {
+        let g = service().lock();
+        let s = g.as_ref()?;
+        s.slots.get(most_specific_root(s.slots.iter().map(|s| s.root.as_path()), under)?)?.clone()
+    };
+    if slot.state.load(Ordering::Relaxed) != State::Ready as u8 {
+        return None;
+    }
+    let ix = index_of_until(&slot, stop)?;
+    let ix = ix.as_ref()?;
+    match pattern {
+        Some(pattern) => ix.search_ranked_entries_until(pattern, Some(under), include_hidden, dirs_only, max, rank, stop),
+        None => ix.search_every_name_until(Some(under), include_hidden, max, rank, stop),
+    }
 }
 
 /// (root, state, live entries, bytes in memory) per root.

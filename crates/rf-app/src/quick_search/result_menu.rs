@@ -120,8 +120,10 @@ impl QuickSearch {
             let target = item.target.clone();
             let mut row = Row::action(label, MenuIcon::Lucide(icon), move |_, cx| {
                 let _ = me.update(cx, |this, cx| {
-                    if this.generation == generation && this.items.get(ix).is_some_and(|i| i.target == target) {
-                        this.selected = ix;
+                    if this.generation == generation
+                        && let Some(row) = this.items.iter().position(|item| item.target == target)
+                    {
+                        this.selected = row;
                         this.run_command(action, &target, screen, cx);
                     }
                 });

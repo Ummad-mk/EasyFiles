@@ -1526,6 +1526,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Çubuktan kaldır", "Remove from the bar"),
     ("Bu klasörü çubuğa ekle", "Add this folder to the bar"),
     ("Yer imleri çubuğuna ekle", "Add to the bookmarks bar"),
+    ("Yer imlerine ekle", "Add to Bookmarks"),
+    ("Aramanızla eşleşen sonuç yok", "No matching results"),
     ("Yer imlerini içe aktar…", "Import bookmarks…"),
     ("Yer imlerini dışa aktar…", "Export bookmarks…"),
     ("Yer imlerini içe aktar", "Import bookmarks"),

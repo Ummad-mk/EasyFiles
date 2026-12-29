@@ -95,7 +95,7 @@ pub(crate) fn settle(cx: &mut App, switcher_preview: bool) {
             // DirectLook's issue 440). With no window opened again for a while they go back; the 20 s is DirectLook's.
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(std::time::Duration::from_secs(20)).await;
-                let still_idle = cx.update(|cx| !crate::workspace::any_main_window(cx));
+                let still_idle = cx.update(|cx| !crate::workspace::any_main_window(cx) && !crate::quick_search::window_open(cx));
                 if still_idle {
                     log_gpu("gpu: 20 s in the tray, before the working set trim");
                     cx.background_executor()

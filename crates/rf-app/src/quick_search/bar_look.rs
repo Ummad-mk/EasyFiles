@@ -1,5 +1,5 @@
 //! HyperSearch's "bar" look (Settings > HyperSearch, off by default): a narrow card with large round corners that opens in the
-//! upper part of the screen, its top edge at a fixed height, and springs open out of a small drop.
+//! upper part of the screen, with the field visible from its first frame.
 //!
 //! What is searched, the keys and the rows' actions are the ordinary HyperSearch's (`quick_search.rs`). Here are the measures, the
 //! opening motion (pure: the time is an argument) and the small pieces only this look draws.
@@ -11,10 +11,10 @@ use gpui::*;
 
 use crate::theme::Palette;
 
-pub const WIDTH: f32 = 560.;
+pub const WIDTH: f32 = 620.;
 /// The transparent band around the card: room for its shadow, for the drop above it and for the spring's overshoot.
 pub const MARGIN: f32 = 44.;
-pub const FIELD_H: f32 = 50.;
+pub const FIELD_H: f32 = 54.;
 pub const FOOTER_H: f32 = 28.;
 pub const RADIUS: f32 = 22.;
 pub const ROW_RADIUS: f32 = 10.;
@@ -40,49 +40,20 @@ pub fn place(work: [f32; 4], moved: [f32; 2]) -> (f32, f32, f32) {
 // ---------------------------------------------------------------------------------------------
 // The opening motion
 
-const DROP: f32 = 26.;
-/// How long the drop falls (ms), and when the last spring has settled.
-const FALL_MS: f32 = 90.;
-pub const OPEN_MS: f32 = 520.;
+pub const OPEN_MS: f32 = 130.;
 
-/// The card while it opens: its size, how far its top is from its resting place, and how much of its content shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
-    pub w: f32,
-    pub h: f32,
-    pub dy: f32,
-    pub content: f32,
+    dy: f32,
+    opacity: f32,
 }
 
-/// A damped spring from 0 to 1: `period` ms, `bounce` 0 (none) to 1 (never at rest).
-fn spring(ms: f32, period: f32, bounce: f32) -> f32 {
-    if ms <= 0. {
-        return 0.;
-    }
-    let (w, damp) = (std::f32::consts::TAU / period, 1. - bounce);
-    let wd = w * (1. - damp * damp).sqrt();
-    1. - (-damp * w * ms).exp() * ((wd * ms).cos() + damp * w / wd * (wd * ms).sin())
-}
-
-/// The card `ms` after the shortcut, for content `h` tall. `None`: at rest.
-pub fn opening(ms: f32, h: f32) -> Option<Shape> {
+pub fn opening(ms: f32) -> Option<Shape> {
     if ms >= OPEN_MS {
         return None;
     }
-    // the drop comes down to the middle of the field's place
-    let land = (FIELD_H - DROP) / 2.;
-    if ms < FALL_MS {
-        let t = (ms / FALL_MS).max(0.);
-        return Some(Shape { w: DROP, h: DROP, dy: -DROP + (land + DROP) * t * t, content: 0. });
-    }
-    let t = ms - FALL_MS;
-    let (wide, tall) = (spring(t, 300., 0.18), spring(t, 240., 0.2));
-    Some(Shape {
-        w: DROP + (WIDTH - DROP) * wide,
-        h: DROP + (h - DROP) * tall,
-        dy: land * (1. - tall),
-        content: ((t - 60.) / 120.).clamp(0., 1.),
-    })
+    let remaining = (1. - ms.max(0.) / OPEN_MS).powi(3);
+    Some(Shape { dy: -6. * remaining, opacity: 1. - 0.12 * remaining })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -161,27 +132,26 @@ pub fn footer(shortcut: String, hints: Vec<SharedString>, p: &Palette) -> impl I
         .children(hints)
 }
 
-/// The card in its window: `shape` while it opens, else at rest around `content`. The content keeps its full width and its place
-/// while the card grows over it, so no text wraps or moves on the way.
 pub fn card(shape: Option<Shape>, p: &Palette, content: AnyElement) -> Div {
-    let card = v_flex().relative().overflow_hidden().bg(fill(p)).border_1().border_color(p.border).shadow(shadow());
-    match shape {
-        None => card.ml(px(MARGIN)).mt(px(MARGIN)).w(px(WIDTH)).rounded(px(RADIUS)).child(content),
-        Some(s) => {
-            let side = (WIDTH - s.w) / 2.;
-            card.ml(px(MARGIN + side))
-                .mt(px(MARGIN + s.dy))
-                .w(px(s.w))
-                .h(px(s.h))
-                .rounded(px(RADIUS.min(s.w.min(s.h) / 2.)))
-                .child(div().absolute().top_0().left(px(-side)).w(px(WIDTH)).opacity(s.content).child(content))
-        }
-    }
+    let shape = shape.unwrap_or(Shape { dy: 0., opacity: 1. });
+    v_flex()
+        .relative()
+        .overflow_hidden()
+        .bg(fill(p))
+        .border_1()
+        .border_color(p.border)
+        .shadow(shadow())
+        .ml(px(MARGIN))
+        .mt(px(MARGIN + shape.dy))
+        .w(px(WIDTH))
+        .rounded(px(RADIUS))
+        .opacity(shape.opacity)
+        .child(content)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FIELD_H, GAP, LEAST_H, MARGIN, OPEN_MS, WIDTH, matched, opening, place};
+    use super::{GAP, LEAST_H, OPEN_MS, WIDTH, matched, opening, place};
 
     #[test]
     fn the_card_opens_in_the_upper_middle_and_leaves_the_lower_edge_free() {
@@ -205,18 +175,12 @@ mod tests {
     }
 
     #[test]
-    fn the_drop_opens_into_the_whole_card_and_stays_inside_its_window() {
-        for h in [FIELD_H, 500.] {
-            for ms in 0..OPEN_MS as i32 {
-                let s = opening(ms as f32, h).unwrap();
-                assert!(s.w > 0. && s.w <= WIDTH + 2. * MARGIN, "{ms} ms: {s:?}");
-                assert!(s.dy >= -MARGIN && s.dy + s.h <= h + MARGIN, "{ms} ms: {s:?}");
-            }
-            // no visible jump when the motion ends
-            let last = opening(OPEN_MS - 1., h).unwrap();
-            assert!((last.w - WIDTH).abs() < 1. && (last.h - h).abs() < 1. && last.dy.abs() < 1. && last.content == 1., "{last:?}");
-            assert_eq!(opening(OPEN_MS, h), None);
-        }
+    fn the_search_field_is_visible_from_the_first_frame() {
+        let first = opening(0.).unwrap();
+        assert!(first.opacity > 0.8 && first.dy >= -6.);
+        let last = opening(OPEN_MS - 1.).unwrap();
+        assert!(last.opacity > 0.99 && last.dy.abs() < 1.);
+        assert_eq!(opening(OPEN_MS), None);
     }
 
     #[test]

@@ -113,6 +113,16 @@ pub fn search_every_name(_under: &Path, _hidden: bool, _max: usize, _rank: Rank<
     None
 }
 
+pub fn search_entries_until(
+    pattern: Option<&str>, under: &Path, hidden: bool, dirs_only: bool, max: usize,
+    rank: Rank<'_>, stop: &(dyn Fn() -> bool + Sync),
+) -> Option<Vec<(i32, PathBuf, bool)>> {
+    if stop() {
+        return None;
+    }
+    search_ranked_entries(pattern?, under, hidden, dirs_only, max, &|name| (!stop()).then(|| rank(name)).flatten())
+}
+
 pub fn search_ranked_entries(pattern: &str, under: &Path, hidden: bool, dirs_only: bool, max: usize, rank: Rank<'_>) -> Option<Vec<(i32, PathBuf, bool)>> {
     let glob = pattern.contains(['*', '?']).then(|| crate::search::name_matcher(pattern));
     let mut hits: Vec<_> = candidates(pattern, under, hidden, max)?.into_iter().filter_map(|path| {

@@ -226,9 +226,36 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Vec<Bookmark>) + 'static) {
     }
     let mut store = cx.global::<Bookmarks>().clone();
     f(Arc::make_mut(&mut store.items));
+    if store.items == cx.global::<Bookmarks>().items {
+        return;
+    }
     cx.set_global(store.clone());
     spawn_save(store);
     cx.refresh_windows();
+}
+
+pub(crate) fn add_paths(cx: &mut App, paths: Vec<PathBuf>) {
+    update(cx, move |items| append_missing_paths(items, &paths));
+}
+
+fn append_missing_paths(items: &mut Vec<Bookmark>, paths: &[PathBuf]) {
+    fn key(path: &Path) -> String {
+        let path = path.components().collect::<PathBuf>().to_string_lossy().into_owned();
+        if cfg!(windows) { path.replace('/', "\\").to_lowercase() } else { path }
+    }
+
+    fn collect(items: &[Bookmark], paths: &mut std::collections::HashSet<String>) {
+        for item in items {
+            match item {
+                Bookmark::Link { target, .. } => paths.extend(local_path(target).as_deref().map(key)),
+                Bookmark::Folder { children, .. } => collect(children, paths),
+            }
+        }
+    }
+
+    let mut known = std::collections::HashSet::new();
+    collect(items, &mut known);
+    items.extend(paths.iter().filter(|p| known.insert(key(p))).map(|p| Bookmark::for_path(p)));
 }
 
 /// The bookmarks of folders and files follow a rename or a move made in easyfiles, as the pins do (`places::pins_follow`): the
@@ -481,6 +508,21 @@ pub fn to_html(items: &[Bookmark]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn adding_folders_keeps_existing_bookmarks_and_skips_duplicates() {
+        use super::{Bookmark, PathBuf, append_missing_paths};
+
+        let existing = PathBuf::from(r"C:\Work\Existing");
+        let new = PathBuf::from(r"C:\Work\New");
+        let mut items = vec![Bookmark::Folder {
+            name: "Work".into(),
+            children: vec![Bookmark::for_path(&existing)],
+        }];
+        append_missing_paths(&mut items, &[existing, new.clone(), new.clone()]);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1], Bookmark::for_path(&new));
+    }
+
     // (not `super::*`: GPUI's own `test` attribute would come with it and stand for the standard one)
     use std::sync::Arc;
 

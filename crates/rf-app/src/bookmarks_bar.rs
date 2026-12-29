@@ -681,8 +681,7 @@ impl Workspace {
         }
         if let Some(here) = self.active_tab().read(cx).location().path().map(Path::to_path_buf) {
             v.push(Item::action(t!("Bu klasörü çubuğa ekle"), icon(L::Bookmark), move |_, cx| {
-                let b = Bookmark::for_path(&here);
-                bookmarks::update(cx, |list| list.push(b));
+                bookmarks::add_paths(cx, vec![here.clone()]);
             }));
         }
         let m = me.clone();
