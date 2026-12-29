@@ -1,0 +1,13 @@
+/target
+/release/
+*.pdb
+/.claude/
+.superpowers/
+/notes/
+/easyfilescom/
+/macos/.build/
+/macos/build/
+/macos/Sources/EasyFiles/Generated/
+/macos/Sources/rf_macFFI/include/
+/crates/rf-mac/target/
+/.agent-screenshots/
