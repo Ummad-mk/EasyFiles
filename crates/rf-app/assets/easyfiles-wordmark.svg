@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 72" width="280" height="72">
+  <defs>
+    <linearGradient id="efw-back" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#14b8a6"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+    <linearGradient id="efw-front" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(6, 6)">
+    <path d="M4 13a5 5 0 0 1 5-5h12l5 5h23a5 5 0 0 1 5 5v3H4z" fill="url(#efw-back)"/>
+    <rect x="8" y="15" width="42" height="13" rx="2.5" fill="#e6fff7" opacity="0.88"/>
+    <rect x="4" y="19" width="50" height="31" rx="6" fill="url(#efw-front)"/>
+    <circle cx="29" cy="34.5" r="9.5" fill="none" stroke="#d1fae5" stroke-width="2.4" stroke-dasharray="3.8 2.8"/>
+    <text x="29" y="39" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="12.5" font-weight="800" fill="#ecfdf5">E</text>
+  </g>
+  <text x="74" y="49" font-family="Bricolage Grotesque 96pt, Segoe UI, system-ui, sans-serif" font-size="40" font-weight="700" letter-spacing="-0.8">
+    <tspan fill="#f2f0ec">Easy</tspan><tspan fill="#10b981">Files</tspan>
+  </text>
+</svg>
