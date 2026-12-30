@@ -1388,6 +1388,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Dosya dizini hazırlanıyor: bazı dosyalar henüz çıkmayabilir", "The file index is being built: some files may not show yet"),
     ("Enter: aç", "Enter: open"),
     ("Shift+Enter: önizle", "Shift+Enter: preview"),
+    ("Ctrl+Space: önizle", "Ctrl+Space: preview"),
     ("Esc: kapat", "Esc: close"),
     ("Bu kısayolu başka bir uygulama kullanıyor (ChatGPT, Gemini, PowerToys…): başka bir kısayol seçin", "Another app uses this shortcut (ChatGPT, Gemini, PowerToys…): choose another one"),
     ("Bu kısayol kullanılamıyor: Ctrl, Alt, Shift ya da Win ile bir tuş seçin", "This shortcut can't be used: choose a key with Ctrl, Alt, Shift or Win"),

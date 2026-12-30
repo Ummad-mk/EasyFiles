@@ -957,6 +957,8 @@ impl Render for LookWindow {
                     } else if k == "w" && m.control && !m.alt && !m.shift && !m.platform {
                         // Ctrl+W closes what is being looked at, as in a browser or an image viewer (issue 2292)
                         window.remove_window();
+                    } else if ctrl && k == "space" && !ev.is_held {
+                        window.remove_window();
                     } else if ctrl && matches!(k, "c" | "insert") {
                         selection.copy(cx);
                     }

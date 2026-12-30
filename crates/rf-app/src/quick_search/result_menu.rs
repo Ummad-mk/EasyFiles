@@ -76,7 +76,7 @@ fn face(action: Command, target: &Target) -> (&'static str, L, &'static str) {
         Location => (t!("Dosya konumunu aç"), L::FolderOpen, "Ctrl+Enter"),
         NewTab => (t!("Yeni sekmede aç"), L::Plus, ""),
         SearchFolder => (t!("Bu klasörde ara"), L::Search, ""),
-        Preview => (t!("Hızlı Bakış"), L::Eye, "Shift+Enter"),
+        Preview => (t!("Hızlı Bakış"), L::Eye, "Ctrl+Space"),
         Admin => (t!("Yönetici olarak çalıştır"), L::ShieldCheck, ""),
         OpenWith => (t!("Birlikte aç…"), L::AppWindow, ""),
         Terminal => (t!("Terminalde aç"), L::SquareTerminal, ""),

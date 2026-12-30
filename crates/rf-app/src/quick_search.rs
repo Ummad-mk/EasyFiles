@@ -3077,11 +3077,7 @@ impl Render for QuickSearch {
         // (the preview keys are asked first: with Ctrl+F for them, the hint would name a key that does something else)
         let find_hint = preview_keys != "ctrl-f";
         let actions_hint = preview_keys != "ctrl-k";
-        let preview_hint: SharedString = if preview_keys.is_empty() {
-            t!("Shift+Enter: önizle").into()
-        } else {
-            t!("{keys}: önizle").replace("{keys}", &crate::keymap_editor::pretty(&preview_keys)).into()
-        };
+        let preview_hint: SharedString = t!("Ctrl+Space: önizle").into();
         v_flex()
             .size_full()
             .children(rf_ui::wheel_pan::in_window(window, cx))
@@ -3124,11 +3120,13 @@ impl Render for QuickSearch {
                 }
                 let m = &ev.keystroke.modifiers;
                 let key = ev.keystroke.key.as_str();
-                if key == "space" && !m.control && !m.alt && !m.shift && !m.platform {
+                if key == "space" && m.control && !m.alt && !m.shift && !m.platform {
                     let hovered = this.hovered_target.as_ref().and_then(|target| {
                         this.items.iter().position(|item| item.target.key() == *target && matches!(item.target, Target::Path { .. }))
                     });
-                    if this.previewing || (this.items_generation == this.generation && hovered.is_some()) {
+                    if this.previewing || this.items_generation != this.generation || hovered.is_some()
+                        || this.items.get(this.selected).is_some_and(|item| matches!(item.target, Target::Path { .. }))
+                    {
                         cx.stop_propagation();
                         if !ev.is_held {
                             if let Some(ix) = hovered {
