@@ -1286,6 +1286,18 @@ fn search_staged(
     if commands.alone {
         return Found { items: commands.rows, index_building: false, index_off: false, index_failed: false };
     }
+    if let Some((word, term)) = query.trim().split_once(' ')
+        && word.eq_ignore_ascii_case("emoji") && !term.trim().is_empty()
+    {
+        let items = crate::emoji_panel::search_emoji(term.trim()).into_iter().map(|(glyph, name)| Item {
+            title: format!("{glyph}  {name}"),
+            detail: t!("Panoya kopyala").to_string(),
+            target: Target::Calc { result: glyph },
+            section: Section::Calc,
+            score: 0,
+        }).collect();
+        return Found { items, index_building: false, index_off: false, index_failed: false };
+    }
     if let Some(answer) = crate::calc::answer(query) {
         return Found { items: vec![calc_item(answer)], index_building: false, index_off: false, index_failed: false };
     }
