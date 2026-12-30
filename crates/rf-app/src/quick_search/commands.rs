@@ -30,6 +30,7 @@ pub enum Does {
     Terminal { folder: PathBuf, admin: bool },
     CopyPath(PathBuf),
     NewTab(PathBuf),
+    OpenSession(String),
 }
 
 impl Does {
@@ -42,6 +43,7 @@ impl Does {
             Does::Terminal { .. } => L::SquareTerminal,
             Does::CopyPath(_) => L::ClipboardCopy,
             Does::NewTab(_) => L::Plus,
+            Does::OpenSession(_) => L::FolderOpen,
         }
     }
 }
@@ -231,6 +233,7 @@ pub(super) fn with(commands: Commands, mut found: Vec<Item>) -> Vec<Item> {
 pub(super) fn run(what: Does, here: Option<&Here>, cx: &mut App) {
     match what {
         Does::Fill(_) => {}
+        Does::OpenSession(name) => crate::workspace::open_named_session(&name, cx),
         Does::Terminal { folder, admin: false } => crate::ctx_menu::open_terminal(folder),
         Does::Terminal { folder, admin: true } => crate::ctx_menu::open_terminal_admin(folder),
         Does::CopyPath(folder) => cx.write_to_clipboard(ClipboardItem::new_string(folder.display().to_string())),

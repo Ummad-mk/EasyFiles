@@ -1207,7 +1207,7 @@ fn near_paths(query: &str) -> Vec<Item> {
 /// `here`: the folder the commands are for, when they are on (`Settings::quick_search_commands`); `None` in it: no folder is open.
 #[cfg(test)]
 fn search(query: &str, engine: WebSearch, with_bookmarks: bool, index_on: bool, show_recent: bool, here: Option<Option<&commands::Here>>) -> Found {
-    search_staged(query, SearchOptions { engine, with_bookmarks, index_on, show_recent, here, saved: &[] }, &|| false, |_| {})
+    search_staged(query, SearchOptions { engine, with_bookmarks, index_on, show_recent, here, saved: &[], sessions: &[] }, &|| false, |_| {})
 }
 
 struct SearchOptions<'a> {
@@ -1217,6 +1217,7 @@ struct SearchOptions<'a> {
     show_recent: bool,
     here: Option<Option<&'a commands::Here>>,
     saved: &'a [crate::bookmarks::Bookmark],
+    sessions: &'a [String],
 }
 
 #[derive(Default)]
@@ -1264,7 +1265,7 @@ fn search_staged(
     query: &str, options: SearchOptions<'_>, stop: &(dyn Fn() -> bool + Sync),
     mut publish: impl FnMut(Vec<Item>),
 ) -> Found {
-    let SearchOptions { engine, with_bookmarks, index_on, show_recent, here, saved } = options;
+    let SearchOptions { engine, with_bookmarks, index_on, show_recent, here, saved, sessions } = options;
     if let Some(url) = direct_web_url(query) {
         let item = Item { title: url.clone(), detail: t!("Tarayıcıda aç").to_string(), target: Target::Url { url }, section: Section::Web, score: 0 };
         return Found { items: vec![item], index_building: false, index_off: false, index_failed: false };
@@ -1298,6 +1299,7 @@ fn search_staged(
     }
     let mut local = search_local(query, engine, false);
     local.extend(saved_bookmark_items(saved, query));
+    local.extend(session_items(sessions, query));
     publish(overlay_results(merge(query, local.clone(), Vec::new())));
     if stop() {
         return Found { items: local, index_building: false, index_off: !index_on, index_failed: false };
@@ -1315,6 +1317,22 @@ fn search_staged(
     }
     let items = commands::with(commands, overlay_results(merge(query, local, files.items)));
     Found { items, index_building: files.index_building, index_off: files.index_off, index_failed: files.index_failed }
+}
+
+fn session_items(sessions: &[String], query: &str) -> Vec<Item> {
+    let query = fold(query.trim());
+    let mut items: Vec<_> = sessions.iter().filter_map(|name| {
+        let score = score(name, &query)?;
+        Some(Item {
+            target: Target::Command { does: commands::Does::OpenSession(name.clone()) },
+            title: name.clone(),
+            detail: t!("Kaydedilmiş oturum").to_string(),
+            section: Section::Command,
+            score,
+        })
+    }).collect();
+    items.sort_by_key(|item| std::cmp::Reverse(item.score));
+    items
 }
 
 fn overlay_results(mut items: Vec<Item>) -> Vec<Item> {
@@ -2141,13 +2159,14 @@ impl QuickSearch {
         let s = cx.global::<Settings>();
         let (engine, with_bookmarks, index_on, show_recent) = (s.web_search, s.quick_search_bookmarks, s.name_index, s.quick_search_recent);
         let (commands_on, here) = (s.quick_search_commands, self.here.clone());
+        let sessions: Vec<String> = s.saved_sessions.iter().map(|session| session.name.clone()).collect();
         let saved = crate::bookmarks::items(cx);
         let cancel = Arc::new(AtomicBool::new(false));
         self.search_stop = Some(StopSearch(Arc::clone(&cancel)));
         let (send, mut results) = futures::channel::mpsc::unbounded();
         let work = cx.background_spawn(async move {
             let stopped = || cancel.load(Ordering::Relaxed);
-            let options = SearchOptions { engine, with_bookmarks, index_on, show_recent, here: commands_on.then_some(here.as_ref()), saved: &saved };
+            let options = SearchOptions { engine, with_bookmarks, index_on, show_recent, here: commands_on.then_some(here.as_ref()), saved: &saved, sessions: &sessions };
             let found = search_staged(&query, options, &stopped, |items| {
                 if !stopped() && !items.is_empty() {
                     let found = Found { items, index_building: false, index_off: false, index_failed: false };
@@ -3253,6 +3272,17 @@ impl Render for QuickSearch {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn saved_sessions_match_by_name() {
+        let sessions = vec!["Work project".to_string(), "Photos".to_string()];
+        let results = super::session_items(&sessions, "work");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].title, "Work project");
+        assert_eq!(results[0].target, super::Target::Command {
+            does: super::commands::Does::OpenSession("Work project".to_string()),
+        });
+    }
+
     #[cfg(windows)]
     #[test]
     fn ctrl_shift_enter_runs_only_programs_as_administrator() {
