@@ -2812,6 +2812,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Şu an ses çalan uygulama yok", "No app is playing sound right now"),
     ("Ekle", "Add"),
     ("Tüm dosyalar", "All files"),
+    ("Bu klasörde ara", "Search this folder"),
     ("Vurgu rengi", "Accent color"),
     ("Gizlenen sürücüler", "Hidden drives"),
     ("Bu sürücüyü gizle", "Hide this drive"),

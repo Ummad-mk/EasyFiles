@@ -10244,7 +10244,7 @@ impl Workspace {
             })
     }
 
-    fn enter_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn enter_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A cloud folder has no index root. An empty root would search every local drive.
         if self.active_tab().read(cx).location().cloud_address().is_some() {
             self.finish_address_edit();

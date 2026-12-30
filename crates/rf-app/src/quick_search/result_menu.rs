@@ -19,7 +19,7 @@ pub(super) fn menu_key(key: &str, m: &Modifiers) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
-    Open, NewTab, Location, Preview, Admin, OpenWith, Terminal, Bookmark, Copy, CopyPath, CopyLink, Properties, More, Forget,
+    Open, NewTab, SearchFolder, Location, Preview, Admin, OpenWith, Terminal, Bookmark, Copy, CopyPath, CopyLink, Properties, More, Forget,
 }
 
 fn commands(target: &Target, recent: bool) -> Vec<Command> {
@@ -29,6 +29,7 @@ fn commands(target: &Target, recent: bool) -> Vec<Command> {
         Target::Path { path, dir } => {
             if *dir {
                 rows.push(NewTab);
+                rows.push(SearchFolder);
             }
             #[cfg(windows)]
             if !dir {
@@ -74,6 +75,7 @@ fn face(action: Command, target: &Target) -> (&'static str, L, &'static str) {
         },
         Location => (t!("Dosya konumunu aç"), L::FolderOpen, "Ctrl+Enter"),
         NewTab => (t!("Yeni sekmede aç"), L::Plus, ""),
+        SearchFolder => (t!("Bu klasörde ara"), L::Search, ""),
         Preview => (t!("Hızlı Bakış"), L::Eye, "Shift+Enter"),
         Admin => (t!("Yönetici olarak çalıştır"), L::ShieldCheck, ""),
         OpenWith => (t!("Birlikte aç…"), L::AppWindow, ""),
@@ -162,7 +164,7 @@ impl QuickSearch {
         match (action, target) {
             (Open, _) => return self.activate(How::Open, cx),
             (Location, _) => return self.activate(How::ShowInFolder, cx),
-            (NewTab, Target::Path { path, dir: true }) => {
+            (NewTab | SearchFolder, Target::Path { path, dir: true }) => {
                 let location = rf_core::Location::Path(path.clone());
                 let mut opened = false;
                 for (handle, workspace) in crate::workspace::open_workspaces(cx).into_iter().rev() {
@@ -172,7 +174,10 @@ impl QuickSearch {
                     }
                     let location = location.clone();
                     if handle.update(cx, |_, window, cx| {
-                        workspace.update(cx, |workspace, cx| workspace.open_tab(location, window, cx));
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.open_tab(location, window, cx);
+                            if action == SearchFolder { workspace.enter_search(window, cx); }
+                        });
                     }).is_ok() {
                         opened = true;
                         break;
@@ -180,6 +185,14 @@ impl QuickSearch {
                 }
                 if !opened {
                     crate::open_main_window_made(Some(location), None, None, cx);
+                    if action == SearchFolder {
+                        for (handle, workspace) in crate::workspace::open_workspaces(cx).into_iter().rev() {
+                            if let Some(workspace) = workspace.upgrade() {
+                                let _ = handle.update(cx, |_, window, cx| workspace.update(cx, |workspace, cx| workspace.enter_search(window, cx)));
+                                break;
+                            }
+                        }
+                    }
                 }
             }
             (Preview, _) => return self.activate(How::Preview, cx),
@@ -325,8 +338,8 @@ mod tests {
     fn files_folders_and_drive_roots_have_different_actions() {
         let actions = |p: &str, dir| commands(&Target::Path { path: p.into(), dir }, false);
         assert_eq!(actions(r"C:\work\notes.txt", false), [Open, OpenWith, Location, Preview, Copy, CopyPath, Properties, More]);
-        assert_eq!(actions(r"C:\work", true), [Open, NewTab, Location, Terminal, Bookmark, Preview, Copy, CopyPath, Properties, More]);
-        assert_eq!(actions(r"C:\", true), [Open, NewTab, Terminal, Bookmark, Preview, CopyPath, Properties, More]);
+        assert_eq!(actions(r"C:\work", true), [Open, NewTab, SearchFolder, Location, Terminal, Bookmark, Preview, Copy, CopyPath, Properties, More]);
+        assert_eq!(actions(r"C:\", true), [Open, NewTab, SearchFolder, Terminal, Bookmark, Preview, CopyPath, Properties, More]);
         assert!(actions("tool.EXE", false).contains(&Admin));
         assert!(!actions("notes.exe.pdf", false).contains(&Admin));
         assert!(!actions("folder.exe", true).contains(&Admin));
