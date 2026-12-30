@@ -1940,6 +1940,8 @@ pub struct QuickSearch {
     index_failed: bool,
     selected: usize,
     generation: u64,
+    trace_search: Option<Instant>,
+    trace_first_result: bool,
     /// The search `items` came from: Enter pressed before the newest results arrive waits
     /// for them (it would open the previous query's result).
     items_generation: u64,
@@ -2062,6 +2064,8 @@ impl QuickSearch {
             index_failed: false,
             selected: 0,
             generation: 0,
+            trace_search: None,
+            trace_first_result: false,
             items_generation: 0,
             pending: None,
             menu_requested: false,
@@ -2163,6 +2167,8 @@ impl QuickSearch {
 
     fn run_search(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
+        self.trace_search = std::env::var_os("EASYFILES_TRACE_SEARCH").map(|_| Instant::now());
+        self.trace_first_result = false;
         self.hovered_target = None;
         self.menu_requested = false;
         self.drag_press = None;
@@ -2205,6 +2211,16 @@ impl QuickSearch {
     }
 
     fn apply_results(&mut self, found: Found, finished: bool, cx: &mut Context<Self>) {
+        if let Some(started) = self.trace_search {
+            if !self.trace_first_result && !found.items.is_empty() {
+                log::info!("quick search: first result after {} ms", started.elapsed().as_millis());
+                self.trace_first_result = true;
+            }
+            if finished {
+                log::info!("quick search: results settled after {} ms", started.elapsed().as_millis());
+                self.trace_search = None;
+            }
+        }
         let selected = if self.items_generation == self.generation {
             self.items.get(self.selected).map(|item| item.target.key())
         } else {
