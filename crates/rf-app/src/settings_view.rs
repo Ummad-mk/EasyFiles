@@ -4259,6 +4259,22 @@ fn accent_card(p: &Palette, s: &Settings) -> AnyElement {
     let custom = current.is_some_and(|c| !ACCENT_CHOICES.contains(&c));
     let shown = s.accent_color.clone();
     row = row.child(chip("accent-own", t!("Kendi rengim…"), custom, p).on_click(move |_, window, cx| {
+        #[cfg(windows)]
+        {
+            let initial = rf_win::accent::parse_hex(&shown).or_else(|| rf_win::accent::system_palette().map(|p| p.base())).unwrap_or(0x0078d4);
+            let owner = crate::look::window::hwnd_of(window);
+            let (tx, rx) = futures::channel::oneshot::channel();
+            rf_win::sta::run(move |_| {
+                let owner = windows::Win32::Foundation::HWND(owner as *mut _);
+                let _ = tx.send(rf_win::accent::choose_color(owner, initial));
+            });
+            cx.spawn(async move |cx| {
+                if let Ok(Some(color)) = rx.await {
+                    cx.update(|cx| settings::update(cx, move |s| s.accent_color = rf_win::accent::to_hex(color)));
+                }
+            }).detach();
+        }
+        #[cfg(not(windows))]
         crate::prompt::show(
             t!("Vurgu rengi"),
             Some(t!("Rengi #RRGGBB biçiminde yazın, örneğin #F7630C.").to_string()),

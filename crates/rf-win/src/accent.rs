@@ -8,6 +8,23 @@ pub struct AccentPalette {
     pub shades: [u32; 7],
 }
 
+/// Opens Windows' colour picker on the caller's UI-capable thread.
+pub fn choose_color(owner: windows::Win32::Foundation::HWND, initial: u32) -> Option<u32> {
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::UI::Controls::Dialogs::{ChooseColorW, CHOOSECOLORW, CC_FULLOPEN, CC_RGBINIT};
+    let swap = |c: u32| ((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff);
+    let mut custom = [COLORREF(0xffffff); 16];
+    let mut dialog = CHOOSECOLORW {
+        lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
+        hwndOwner: owner,
+        rgbResult: COLORREF(swap(initial)),
+        lpCustColors: custom.as_mut_ptr(),
+        Flags: CC_FULLOPEN | CC_RGBINIT,
+        ..Default::default()
+    };
+    unsafe { ChooseColorW(&mut dialog).as_bool() }.then(|| swap(dialog.rgbResult.0))
+}
+
 impl AccentPalette {
     pub fn light2(&self) -> u32 {
         self.shades[1]
