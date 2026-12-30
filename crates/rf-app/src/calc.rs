@@ -12,6 +12,9 @@ pub fn answer(query: &str) -> Option<String> {
     if query.len() > MAX_CHARS {
         return None;
     }
+    if let Some(time) = time_in_zone(query) {
+        return Some(time);
+    }
     if let Some(converted) = convert(query) {
         return Some(converted);
     }
@@ -20,6 +23,42 @@ pub fn answer(query: &str) -> Option<String> {
         return None;
     }
     write(v, query.contains(','))
+}
+
+fn time_in_zone(query: &str) -> Option<String> {
+    use chrono::{FixedOffset, Utc};
+
+    let (command, zone) = query.split_once(' ')?;
+    if !command.eq_ignore_ascii_case("time") {
+        return None;
+    }
+    let zone = zone.trim();
+    let prefix = zone.get(..3)?;
+    if !prefix.eq_ignore_ascii_case("utc") {
+        return None;
+    }
+    let offset = &zone[3..];
+    let seconds = if offset.is_empty() {
+        0
+    } else {
+        let sign = match offset.as_bytes().first()? {
+            b'+' => 1,
+            b'-' => -1,
+            _ => return None,
+        };
+        let value = &offset[1..];
+        let (hours, minutes) = match value.split_once(':') {
+            Some((h, m)) if m.len() == 2 => (h.parse::<i32>().ok()?, m.parse::<i32>().ok()?),
+            Some(_) => return None,
+            None => (value.parse::<i32>().ok()?, 0),
+        };
+        if !(0..=23).contains(&hours) || !(0..60).contains(&minutes) {
+            return None;
+        }
+        sign * (hours * 3600 + minutes * 60)
+    };
+    let offset = FixedOffset::east_opt(seconds)?;
+    Some(format!("{} {}", Utc::now().with_timezone(&offset).format("%Y-%m-%d %H:%M"), zone.to_ascii_uppercase()))
 }
 
 /// The value of a whole expression, and how many operations it had.
@@ -266,6 +305,16 @@ fn write(v: f64, comma: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::answer;
+
+    #[test]
+    fn time_query_accepts_utc_offsets_and_rejects_invalid_zones() {
+        for query in ["time UTC", "time utc+05:30", "time UTC-4"] {
+            assert!(answer(query).is_some(), "{query}");
+        }
+        for query in ["time UTC+24", "time UTC+01:60", "time UTC+2:3", "time London"] {
+            assert!(answer(query).is_none(), "{query}");
+        }
+    }
 
     #[test]
     fn calculations() {
