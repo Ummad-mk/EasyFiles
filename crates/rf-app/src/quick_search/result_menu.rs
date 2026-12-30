@@ -17,7 +17,7 @@ pub(super) fn menu_key(key: &str, m: &Modifiers) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
-    Open, Location, Preview, Admin, OpenWith, Terminal, Copy, CopyPath, CopyLink, Properties, More, Forget,
+    Open, Location, Preview, Admin, OpenWith, Terminal, Bookmark, Copy, CopyPath, CopyLink, Properties, More, Forget,
 }
 
 fn commands(target: &Target, recent: bool) -> Vec<Command> {
@@ -39,6 +39,7 @@ fn commands(target: &Target, recent: bool) -> Vec<Command> {
             }
             if *dir {
                 rows.push(Terminal);
+                rows.push(Bookmark);
             }
             rows.push(Preview);
             if path.parent().is_some() {
@@ -71,6 +72,7 @@ fn face(action: Command, target: &Target) -> (&'static str, L, &'static str) {
         Admin => (t!("Yönetici olarak çalıştır"), L::ShieldCheck, ""),
         OpenWith => (t!("Birlikte aç…"), L::AppWindow, ""),
         Terminal => (t!("Terminalde aç"), L::SquareTerminal, ""),
+        Bookmark => (t!("Yer imlerine ekle"), L::Bookmark, ""),
         Copy => (t!("Kopyala"), L::Copy, ""),
         CopyPath => (t!("Yolu kopyala"), L::ClipboardCopy, ""),
         CopyLink => (t!("Bağlantıyı kopyala"), L::Link, ""),
@@ -163,6 +165,12 @@ impl QuickSearch {
             }
             (CopyPath, Target::Path { path, .. }) => cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string())),
             (Terminal, Target::Path { path, dir: true }) => crate::ctx_menu::open_terminal(path.clone()),
+            (Bookmark, Target::Path { path, dir: true }) => {
+                crate::bookmarks::add_paths(cx, vec![path.clone()]);
+                if !cx.global::<Settings>().bookmarks_bar {
+                    crate::settings::update(cx, |settings| settings.bookmarks_bar = true);
+                }
+            }
             (Admin, Target::Path { path, dir: false }) => {
                 let p = path.clone();
                 launch(move || {
@@ -291,8 +299,8 @@ mod tests {
     fn files_folders_and_drive_roots_have_different_actions() {
         let actions = |p: &str, dir| commands(&Target::Path { path: p.into(), dir }, false);
         assert_eq!(actions(r"C:\work\notes.txt", false), [Open, OpenWith, Location, Preview, Copy, CopyPath, Properties, More]);
-        assert_eq!(actions(r"C:\work", true), [Open, Location, Terminal, Preview, Copy, CopyPath, Properties, More]);
-        assert_eq!(actions(r"C:\", true), [Open, Terminal, Preview, CopyPath, Properties, More]);
+        assert_eq!(actions(r"C:\work", true), [Open, Location, Terminal, Bookmark, Preview, Copy, CopyPath, Properties, More]);
+        assert_eq!(actions(r"C:\", true), [Open, Terminal, Bookmark, Preview, CopyPath, Properties, More]);
         assert!(actions("tool.EXE", false).contains(&Admin));
         assert!(!actions("notes.exe.pdf", false).contains(&Admin));
         assert!(!actions("folder.exe", true).contains(&Admin));
