@@ -2796,7 +2796,7 @@ impl Render for QuickSearch {
                     .id(("qs", ix))
                     .group("qs-row")
                     .relative()
-                    .h(px(ROW_H))
+                    .h(px(if bar && sel { ROW_H + 14. } else { ROW_H }))
                     // the list has a max height and scrolls: a row that may shrink is pressed down to its icon instead when
                     // the results are taller than the list (a letter or two typed), and the rows touch (issue 4416)
                     .flex_shrink_0()
@@ -2829,8 +2829,17 @@ impl Render for QuickSearch {
                     .child(icon)
                     .child(
                         v_flex()
+                            .id(("qs-details", ix))
                             .flex_1()
                             .min_w_0()
+                            .when(sel, |d| d.tooltip({
+                                let title = item.title.clone();
+                                let detail = item.detail.clone();
+                                move |_, cx| {
+                                    let text = if detail.is_empty() { title.clone() } else { format!("{title}\n{detail}") };
+                                    rf_ui::tooltip::text(text, cx)
+                                }
+                            }))
                             .when(bar, |d| d.child(bar_look::title(title.clone(), &query, &p)))
                             .when(!bar, |d| d.child(div().text_sm().truncate().child(title)))
                             .when(!item.detail.is_empty(), |d| d.child(div().text_xs().text_color(p.text_tertiary).truncate().child(item.detail.clone()))),
