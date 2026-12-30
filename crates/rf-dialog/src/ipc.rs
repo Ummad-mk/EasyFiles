@@ -175,7 +175,7 @@ fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
 /// changes with every Store update (notes/design/2026-12-16-store-uninstall-safety.md).
 fn store_package_exe(img: &std::path::Path) -> bool {
     let Some(pf) = std::env::var_os("ProgramW6432").or_else(|| std::env::var_os("ProgramFiles")) else { return false };
-    let prefix = format!(r"{}\WindowsApps\GelenMedya.easyfiles_", std::path::Path::new(&pf).display()).to_lowercase();
+    let prefix = format!(r"{}\WindowsApps\Ummad-mk.EasyFiles_", std::path::Path::new(&pf).display()).to_lowercase();
     let img = img.to_string_lossy().trim_start_matches(r"\\?\").to_lowercase();
     img.starts_with(&prefix) && img.ends_with(r"\easyfiles.exe") && !img.contains(r"\..\")
 }
@@ -187,12 +187,12 @@ mod tests {
     #[test]
     fn only_easyfiles_in_our_package_folder_is_the_store_edition() {
         let pf = std::path::PathBuf::from(std::env::var_os("ProgramW6432").or_else(|| std::env::var_os("ProgramFiles")).unwrap());
-        let ours = pf.join(r"WindowsApps\GelenMedya.easyfiles_1.3.0.0_x64__3p6vatfpyx9c6\easyfiles.exe");
+        let ours = pf.join(r"WindowsApps\Ummad-mk.EasyFiles_1.3.0.0_x64__3p6vatfpyx9c6\easyfiles.exe");
         assert!(super::store_package_exe(&ours));
         assert!(super::store_package_exe(std::path::Path::new(&format!(r"\\?\{}", ours.display()))));
         assert!(!super::store_package_exe(&pf.join(r"WindowsApps\Other.app_1.0.0.0_x64__x\easyfiles.exe")));
-        assert!(!super::store_package_exe(&pf.join(r"WindowsApps\GelenMedya.easyfiles_1.3.0.0_x64__3p6vatfpyx9c6\other.exe")));
-        assert!(!super::store_package_exe(std::path::Path::new(r"C:\Users\x\AppData\Local\WindowsApps\GelenMedya.easyfiles_1\easyfiles.exe")));
+        assert!(!super::store_package_exe(&pf.join(r"WindowsApps\Ummad-mk.EasyFiles_1.3.0.0_x64__3p6vatfpyx9c6\other.exe")));
+        assert!(!super::store_package_exe(std::path::Path::new(r"C:\Users\x\AppData\Local\WindowsApps\Ummad-mk.EasyFiles_1\easyfiles.exe")));
     }
 
     #[test]

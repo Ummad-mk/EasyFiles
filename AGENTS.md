@@ -5,7 +5,7 @@ Short rules for a tool that writes code here (and for the person driving it). Th
 
 ## Before you write anything
 
-1. **Work from today's `main` of `gelenmedya/easyfiles`.** Fixes land every day. In a fork, `origin`
+1. **Work from today's `main` of `Ummad-mk/EasyFiles`.** Fixes land every day. In a fork, `origin`
    is the fork, and its `main` is usually behind, so name the real repository:
    `git fetch https://github.com/Ummad-mk/EasyFiles main && git rebase FETCH_HEAD`.
    Read the code as it is there, not the released version the issue was written against.

@@ -30,7 +30,7 @@ mod default_fm_undo;
 mod dialog_reg;
 
 /// The package identity's name, the start of its family and full names (packaging/msix/AppxManifest.xml, scripts/msix-pack.ps1).
-const PACKAGE_NAME: &str = "GelenMedya.easyfiles_";
+const PACKAGE_NAME: &str = "Ummad-mk.EasyFiles_";
 /// The Run value the app writes while something needs undoing after an uninstall (`rf_win::package::sync_uninstall_check`).
 pub const CHECK_VALUE: &str = "easyfiles uninstall check";
 const CHECK_ARG: &str = "--uninstall-check";
@@ -148,7 +148,7 @@ fn ours(text: &str, me: &Path) -> bool {
     let me = me.to_string_lossy().to_lowercase();
     (!me.is_empty() && t.contains(&me))
         || t.contains(r"\microsoft\windowsapps\easyfiles.exe")
-        || t.contains(r"\windowsapps\gelenmedya.easyfiles_")
+        || t.contains(r"\windowsapps\ummad-mk.easyfiles_")
         || t.contains(r"\easyfiles\store\easyfiles-open.exe")
 }
 
@@ -312,7 +312,7 @@ mod tests {
         let me = Path::new(r"C:\Users\u\AppData\Local\easyfiles\store\easyfiles-open.exe");
         assert!(ours(r#""C:\Users\u\AppData\Local\easyfiles\store\easyfiles-open.exe" "%1""#, me));
         assert!(ours(r#""C:\Users\u\AppData\Local\Microsoft\WindowsApps\easyfiles.exe" "%1""#, me));
-        assert!(ours(r"C:\Program Files\WindowsApps\GelenMedya.easyfiles_1.3.0.0_x64__3p6vatfpyx9c6\easyfiles.exe", me));
+        assert!(ours(r"C:\Program Files\WindowsApps\Ummad-mk.EasyFiles_1.3.0.0_x64__3p6vatfpyx9c6\easyfiles.exe", me));
         // the GitHub edition's own, Scoop's, another file manager's: not ours
         assert!(!ours(r#""C:\Users\u\AppData\Local\easyfiles\current\easyfiles.exe" "%1""#, me));
         assert!(!ours(r#""C:\Users\u\scoop\apps\easyfiles\current\current\easyfiles.exe" "%1""#, me));

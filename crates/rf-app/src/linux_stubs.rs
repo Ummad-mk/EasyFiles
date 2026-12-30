@@ -403,7 +403,7 @@ pub mod installer {
     use gpui::*;
     pub const APP_ID: &str = "com.easyfiles.linux";
     pub const REPO: &str = "https://github.com/Ummad-mk/EasyFiles";
-    pub const DONATE: &str = "https://www.buymeacoffee.com/ozerguzel";
+    pub const DONATE: &str = "https://github.com/Ummad-mk/EasyFiles";
     pub const IMPORTANT_MARK: &str = "<!-- easyfiles: important -->";
     pub fn window_app_id() -> &'static str { APP_ID }
 

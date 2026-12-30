@@ -1,6 +1,6 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: easyfiles
-Upstream-Contact: gelenmedya <https://github.com/Ummad-mk/EasyFiles>
+Upstream-Contact: Ummad-mk <https://github.com/Ummad-mk/EasyFiles>
 Source: https://github.com/Ummad-mk/EasyFiles
 
 Files: *

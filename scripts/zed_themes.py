@@ -31,7 +31,7 @@ import urllib.request
 from collections import Counter
 
 REGISTRY = "zed-industries/extensions"
-RAW = "https://raw.githubusercontent.com/gelenmedya/easyfiles/main/themes/zed"
+RAW = "https://raw.githubusercontent.com/Ummad-mk/EasyFiles/main/themes/zed"
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
 COLOR_KEYS = [

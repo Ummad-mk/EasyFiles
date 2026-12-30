@@ -73,7 +73,7 @@ pub struct Launch<'a> {
     /// An address (`https://…`, `ms-windows-store://…`): it has no ID list, so the shell is not asked for one.
     pub address: bool,
     /// The folder the launch runs in: the target's own, and none for an address (its `Path::parent` is
-    /// `https://github.com/gelenmedya`, which is no folder) or for a bare name.
+    /// `https://github.com/Ummad-mk`, which is no folder) or for a bare name.
     pub dir: Option<&'a Path>,
 }
 

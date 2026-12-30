@@ -7,7 +7,7 @@ import AppKit
 @MainActor
 enum Support {
     static let repo = URL(string: "https://github.com/Ummad-mk/EasyFiles")!
-    static let donate = URL(string: "https://www.buymeacoffee.com/ozerguzel")!
+    static let donate = URL(string: "https://github.com/Ummad-mk/EasyFiles")!
     static let issues = URL(string: "https://github.com/Ummad-mk/EasyFiles/issues/new")!
     static let releases = URL(string: "https://github.com/Ummad-mk/EasyFiles/releases")!
 

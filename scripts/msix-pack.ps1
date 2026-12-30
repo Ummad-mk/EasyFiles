@@ -14,10 +14,10 @@ param(
     [Parameter(Mandatory = $true)][string]$Version,
     [ValidateSet('x64', 'arm64')][string]$Arch = 'x64',
     [Parameter(Mandatory = $true)][string]$Out,
-    # Partner Center › Product identity (Store ID 9N240DPGLG00, family GelenMedya.easyfiles_3p6vatfpyx9c6)
-    [string]$Name = 'GelenMedya.easyfiles',
+    # Partner Center › Product identity (replace with your own Store ID and family name when publishing)
+    [string]$Name = 'Ummad-mk.EasyFiles',
     [string]$Publisher = 'CN=DB74A1A4-2231-4AE9-B7B8-219A71D703EF',
-    [string]$PublisherDisplay = 'Gelen Medya',
+    [string]$PublisherDisplay = 'Ummad-mk',
     [string]$Stage = '',
     [Parameter(Mandatory = $true)][string]$Open
 )

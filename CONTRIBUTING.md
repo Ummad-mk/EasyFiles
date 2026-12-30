@@ -10,7 +10,7 @@ Everyone here, on Discord and in the add-on repositories follows the [code of co
 
 ## Before writing code
 
-1. Start from today's `main` of `gelenmedya/easyfiles`. A fork can be behind. Read the issue through its last comment and search open and merged pull requests. Say when you take on a large issue.
+1. Start from today's `main` of `Ummad-mk/EasyFiles`. A fork can be behind. Read the issue through its last comment and search open and merged pull requests. Say when you take on a large issue.
 2. Reproduce the problem or measure it. Find out why it happens. Keep the steps and a small example for the reviewer.
 3. Keep one change per pull request. Ask in the issue before adding a dependency. Leave unrelated formatting, version numbers, workflows and generated files alone. Do not run `cargo fmt` across this tree.
 
