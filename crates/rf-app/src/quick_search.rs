@@ -1025,6 +1025,7 @@ pub struct Found {
     pub index_building: bool,
     /// No file index (turned off in Settings): no files at all.
     pub index_off: bool,
+    pub index_failed: bool,
 }
 
 pub(crate) fn web_url(engine: WebSearch, q: &str) -> String {
@@ -1266,40 +1267,40 @@ fn search_staged(
     let SearchOptions { engine, with_bookmarks, index_on, show_recent, here, saved } = options;
     if let Some(url) = direct_web_url(query) {
         let item = Item { title: url.clone(), detail: t!("Tarayıcıda aç").to_string(), target: Target::Url { url }, section: Section::Web, score: 0 };
-        return Found { items: vec![item], index_building: false, index_off: false };
+        return Found { items: vec![item], index_building: false, index_off: false, index_failed: false };
     }
     if let Some(item) = direct_file_path(query) {
-        return Found { items: vec![item], index_building: false, index_off: false };
+        return Found { items: vec![item], index_building: false, index_off: false, index_failed: false };
     }
     let near = near_paths(query);
     if !near.is_empty() {
         let items = near.into_iter().chain(search_local(query, engine, false)).collect();
-        return Found { items, index_building: false, index_off: false };
+        return Found { items, index_building: false, index_off: false, index_failed: false };
     }
     if fold(query.trim()).is_empty() {
         // nothing typed: what was opened most lately, unless the setting says to show nothing (`quick_search_recent`)
-        return Found { items: if show_recent { recent() } else { Vec::new() }, index_building: false, index_off: false };
+        return Found { items: if show_recent { recent() } else { Vec::new() }, index_building: false, index_off: false, index_failed: false };
     }
     let commands = here.map(|here| commands::found(query, here)).unwrap_or_default();
     if commands.alone {
-        return Found { items: commands.rows, index_building: false, index_off: false };
+        return Found { items: commands.rows, index_building: false, index_off: false, index_failed: false };
     }
     if let Some(answer) = crate::calc::answer(query) {
-        return Found { items: vec![calc_item(answer)], index_building: false, index_off: false };
+        return Found { items: vec![calc_item(answer)], index_building: false, index_off: false, index_failed: false };
     }
 
     if FileFilters::parse(query).active() {
         let files = search_files_until(query, index_on, stop);
-        return Found { items: overlay_results(files.items), index_building: files.index_building, index_off: files.index_off };
+        return Found { items: overlay_results(files.items), index_building: files.index_building, index_off: files.index_off, index_failed: files.index_failed };
     }
     if stop() {
-        return Found { items: Vec::new(), index_building: false, index_off: !index_on };
+        return Found { items: Vec::new(), index_building: false, index_off: !index_on, index_failed: false };
     }
     let mut local = search_local(query, engine, false);
     local.extend(saved_bookmark_items(saved, query));
     publish(overlay_results(merge(query, local.clone(), Vec::new())));
     if stop() {
-        return Found { items: local, index_building: false, index_off: !index_on };
+        return Found { items: local, index_building: false, index_off: !index_on, index_failed: false };
     }
 
     let mut files = search_files_until(query, index_on, stop);
@@ -1313,7 +1314,7 @@ fn search_staged(
         local.splice(0..0, near_apps(query, files.near));
     }
     let items = commands::with(commands, overlay_results(merge(query, local, files.items)));
-    Found { items, index_building: files.index_building, index_off: files.index_off }
+    Found { items, index_building: files.index_building, index_off: files.index_off, index_failed: files.index_failed }
 }
 
 fn overlay_results(mut items: Vec<Item>) -> Vec<Item> {
@@ -1491,6 +1492,7 @@ pub(crate) struct FilesFound {
     pub index_building: bool,
     /// No file index (turned off in Settings): no files at all.
     pub index_off: bool,
+    pub index_failed: bool,
 }
 
 /// Files and folders from the name index, every indexed drive, ranked (blocks: off the UI thread). Needs the index, which only the
@@ -1528,6 +1530,7 @@ fn search_files_until(query: &str, index_on: bool, stop: &(dyn Fn() -> bool + Sy
     let (used, lift) = lifts(query);
     let mut index_building = false;
     let status = rf_win::indexer::status();
+    let index_failed = index_on && status.iter().any(|(_, state, _, _)| *state == rf_win::indexer::State::Failed);
     // on in Settings but not started yet (it starts a few seconds after easyfiles): coming
     let index_off = !index_on;
     if index_on && status.is_empty() {
@@ -1620,7 +1623,7 @@ fn search_files_until(query: &str, index_on: bool, stop: &(dyn Fn() -> bool + Sy
         // (after every name that matches, whatever its own score)
         f.extend(n);
     }
-    FilesFound { items: f, exact, near: nearest, index_building, index_off }
+    FilesFound { items: f, exact, near: nearest, index_building, index_off, index_failed }
 }
 
 /// Whether an app this near to what was typed may stand above the files, the nearest of which is `file`. One that is close always, as an
@@ -1904,6 +1907,7 @@ pub struct QuickSearch {
     items: Vec<Item>,
     index_building: bool,
     index_off: bool,
+    index_failed: bool,
     selected: usize,
     generation: u64,
     /// The search `items` came from: Enter pressed before the newest results arrive waits
@@ -2025,6 +2029,7 @@ impl QuickSearch {
             items: Vec::new(),
             index_building: false,
             index_off: false,
+            index_failed: false,
             selected: 0,
             generation: 0,
             items_generation: 0,
@@ -2145,7 +2150,7 @@ impl QuickSearch {
             let options = SearchOptions { engine, with_bookmarks, index_on, show_recent, here: commands_on.then_some(here.as_ref()), saved: &saved };
             let found = search_staged(&query, options, &stopped, |items| {
                 if !stopped() && !items.is_empty() {
-                    let found = Found { items, index_building: false, index_off: false };
+                    let found = Found { items, index_building: false, index_off: false, index_failed: false };
                     let _ = send.unbounded_send((found, false));
                 }
             });
@@ -2177,6 +2182,7 @@ impl QuickSearch {
         self.items = found.items;
         self.index_building = found.index_building;
         self.index_off = found.index_off;
+        self.index_failed = found.index_failed;
         self.items_generation = self.generation;
         self.selected = selected.and_then(|key| self.items.iter().position(|item| item.target.key() == key)).unwrap_or(0);
         self.reveal = true;
@@ -2934,8 +2940,9 @@ impl Render for QuickSearch {
             && self.items_generation == self.generation
             && !self.input.read(cx).value().trim().is_empty()
             && !self.index_building
-            && !self.index_off;
-        let notes = if self.index_building || self.index_off || no_matches { 26. } else { 0. };
+            && !self.index_off
+            && !self.index_failed;
+        let notes = 26. * (self.index_building as u8 + self.index_failed as u8 + (self.index_off && n > 0) as u8 + no_matches as u8) as f32;
         // (at most LIST_ROWS rows tall, then it scrolls: with the number of files raised to 60 the window grew to most of the
         // screen's height, issue 2287)
         let list_max = if bar { list_height_under(max_h - bar_look::FIELD_H - bar_look::FOOTER_H - 3., notes, titles).min(bar_look::LIST_MAX) } else { list_height(max_h, notes, titles) };
@@ -3150,7 +3157,10 @@ impl Render for QuickSearch {
                                     )
                                 }),
                         )
-                        .when(n > 0 || self.index_building || no_matches, |d| d.child(div().h(px(1.)).w_full().bg(p.divider)))
+                        .when(n > 0 || self.index_building || self.index_failed || no_matches, |d| d.child(div().h(px(1.)).w_full().bg(p.divider)))
+                        .when(self.index_failed, |d| {
+                            d.child(div().px_4().pt_2().text_xs().text_color(p.text_tertiary).child(t!("Bazı konumlar dizinlenemedi")))
+                        })
                         .when(no_matches, |d| {
                             d.child(div().px_4().py_2().text_xs().text_color(p.text_tertiary).child(t!("Aramanızla eşleşen sonuç yok")))
                         })

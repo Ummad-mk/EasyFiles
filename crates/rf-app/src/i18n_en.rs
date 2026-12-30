@@ -1529,6 +1529,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Yer imleri çubuğuna ekle", "Add to the bookmarks bar"),
     ("Yer imlerine ekle", "Add to Bookmarks"),
     ("Aramanızla eşleşen sonuç yok", "No matching results"),
+    ("Bazı konumlar dizinlenemedi", "Some locations could not be indexed"),
     ("Yer imlerini içe aktar…", "Import bookmarks…"),
     ("Yer imlerini dışa aktar…", "Export bookmarks…"),
     ("Yer imlerini içe aktar", "Import bookmarks"),
