@@ -19,7 +19,7 @@ pub(super) fn menu_key(key: &str, m: &Modifiers) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
-    Open, Location, Preview, Admin, OpenWith, Terminal, Bookmark, Copy, CopyPath, CopyLink, Properties, More, Forget,
+    Open, NewTab, Location, Preview, Admin, OpenWith, Terminal, Bookmark, Copy, CopyPath, CopyLink, Properties, More, Forget,
 }
 
 fn commands(target: &Target, recent: bool) -> Vec<Command> {
@@ -27,6 +27,9 @@ fn commands(target: &Target, recent: bool) -> Vec<Command> {
     let mut rows = vec![Open];
     match target {
         Target::Path { path, dir } => {
+            if *dir {
+                rows.push(NewTab);
+            }
             #[cfg(windows)]
             if !dir {
                 let ext = path.extension().and_then(|s| s.to_str()).unwrap_or_default().to_ascii_lowercase();
@@ -70,6 +73,7 @@ fn face(action: Command, target: &Target) -> (&'static str, L, &'static str) {
             _ => (t!("Aç"), L::SquareArrowOutUpRight, "Enter"),
         },
         Location => (t!("Dosya konumunu aç"), L::FolderOpen, "Ctrl+Enter"),
+        NewTab => (t!("Yeni sekmede aç"), L::Plus, ""),
         Preview => (t!("Hızlı Bakış"), L::Eye, "Shift+Enter"),
         Admin => (t!("Yönetici olarak çalıştır"), L::ShieldCheck, ""),
         OpenWith => (t!("Birlikte aç…"), L::AppWindow, ""),
@@ -158,6 +162,26 @@ impl QuickSearch {
         match (action, target) {
             (Open, _) => return self.activate(How::Open, cx),
             (Location, _) => return self.activate(How::ShowInFolder, cx),
+            (NewTab, Target::Path { path, dir: true }) => {
+                let location = rf_core::Location::Path(path.clone());
+                let mut opened = false;
+                for (handle, workspace) in crate::workspace::open_workspaces(cx).into_iter().rev() {
+                    let Some(workspace) = workspace.upgrade() else { continue };
+                    if workspace.read(cx).is_picker() {
+                        continue;
+                    }
+                    let location = location.clone();
+                    if handle.update(cx, |_, window, cx| {
+                        workspace.update(cx, |workspace, cx| workspace.open_tab(location, window, cx));
+                    }).is_ok() {
+                        opened = true;
+                        break;
+                    }
+                }
+                if !opened {
+                    crate::open_main_window_made(Some(location), None, None, cx);
+                }
+            }
             (Preview, _) => return self.activate(How::Preview, cx),
             (Forget, _) => return self.forget_recent(Some(self.selected), cx),
             (CopyLink, Target::Url { url }) => cx.write_to_clipboard(ClipboardItem::new_string(url.clone())),
@@ -301,8 +325,8 @@ mod tests {
     fn files_folders_and_drive_roots_have_different_actions() {
         let actions = |p: &str, dir| commands(&Target::Path { path: p.into(), dir }, false);
         assert_eq!(actions(r"C:\work\notes.txt", false), [Open, OpenWith, Location, Preview, Copy, CopyPath, Properties, More]);
-        assert_eq!(actions(r"C:\work", true), [Open, Location, Terminal, Bookmark, Preview, Copy, CopyPath, Properties, More]);
-        assert_eq!(actions(r"C:\", true), [Open, Terminal, Bookmark, Preview, CopyPath, Properties, More]);
+        assert_eq!(actions(r"C:\work", true), [Open, NewTab, Location, Terminal, Bookmark, Preview, Copy, CopyPath, Properties, More]);
+        assert_eq!(actions(r"C:\", true), [Open, NewTab, Terminal, Bookmark, Preview, CopyPath, Properties, More]);
         assert!(actions("tool.EXE", false).contains(&Admin));
         assert!(!actions("notes.exe.pdf", false).contains(&Admin));
         assert!(!actions("folder.exe", true).contains(&Admin));
