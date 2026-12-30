@@ -31,6 +31,8 @@ pub enum Does {
     CopyPath(PathBuf),
     NewTab(PathBuf),
     OpenSession(String),
+    SwitchWindow { hwnd: isize, pid: u32 },
+    ShowActivity,
 }
 
 impl Does {
@@ -44,6 +46,8 @@ impl Does {
             Does::CopyPath(_) => L::ClipboardCopy,
             Does::NewTab(_) => L::Plus,
             Does::OpenSession(_) => L::FolderOpen,
+            Does::SwitchWindow { .. } => L::AppWindow,
+            Does::ShowActivity => L::Activity,
         }
     }
 }
@@ -234,6 +238,30 @@ pub(super) fn run(what: Does, here: Option<&Here>, cx: &mut App) {
     match what {
         Does::Fill(_) => {}
         Does::OpenSession(name) => crate::workspace::open_named_session(&name, cx),
+        Does::SwitchWindow { hwnd, pid } => {
+            #[cfg(windows)]
+            super::launch(move || {
+                use windows::Win32::Foundation::HWND;
+                use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+                let mut current_pid = 0;
+                unsafe { GetWindowThreadProcessId(HWND(hwnd as *mut _), Some(&mut current_pid)) };
+                if current_pid == pid {
+                    rf_win::switcher::activate::activate(&mut rf_win::switcher::activate::Win32Ops, hwnd);
+                }
+            });
+            #[cfg(not(windows))]
+            let _ = (hwnd, pid);
+        }
+        Does::ShowActivity => {
+            if !crate::workspace::any_main_window(cx) {
+                crate::open_main_window_made(None, None, None, cx);
+            }
+            let owner = crate::workspace::main_windows(cx).into_iter().next();
+            let ops = cx.try_global::<crate::status_center::OpsGlobal>().map(|g| g.0.clone());
+            if let (Some(owner), Some(ops)) = (owner, ops) {
+                ops.update(cx, |ops, cx| ops.show_center(owner, cx));
+            }
+        }
         Does::Terminal { folder, admin: false } => crate::ctx_menu::open_terminal(folder),
         Does::Terminal { folder, admin: true } => crate::ctx_menu::open_terminal_admin(folder),
         Does::CopyPath(folder) => cx.write_to_clipboard(ClipboardItem::new_string(folder.display().to_string())),

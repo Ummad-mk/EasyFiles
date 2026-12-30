@@ -1266,6 +1266,11 @@ fn search_staged(
     mut publish: impl FnMut(Vec<Item>),
 ) -> Found {
     let SearchOptions { engine, with_bookmarks, index_on, show_recent, here, saved, sessions } = options;
+    if let Some(path) = crate::aliases::resolve(query)
+        && let Some(item) = direct_file_path(&path)
+    {
+        return Found { items: vec![item], index_building: false, index_off: false, index_failed: false };
+    }
     if let Some(url) = direct_web_url(query) {
         let item = Item { title: url.clone(), detail: t!("Tarayıcıda aç").to_string(), target: Target::Url { url }, section: Section::Web, score: 0 };
         return Found { items: vec![item], index_building: false, index_off: false, index_failed: false };
@@ -1285,6 +1290,30 @@ fn search_staged(
     let commands = here.map(|here| commands::found(query, here)).unwrap_or_default();
     if commands.alone {
         return Found { items: commands.rows, index_building: false, index_off: false, index_failed: false };
+    }
+    #[cfg(windows)]
+    if let Some((word, term)) = query.trim().split_once(' ')
+        && word.eq_ignore_ascii_case("window") && !term.trim().is_empty()
+    {
+        let term = fold(term.trim());
+        let mut items: Vec<_> = rf_win::switcher::list(rf_win::switcher::ComRoute::OwnThread, Default::default())
+            .items.into_iter().filter_map(|window| {
+                if stop() {
+                    return None;
+                }
+                let title = window.shown_title()?;
+                let score = score(&title, &term)?;
+                Some(Item {
+                    target: Target::Command { does: commands::Does::SwitchWindow { hwnd: window.hwnd, pid: window.pid } },
+                    title,
+                    detail: t!("Açık pencere").to_string(),
+                    section: Section::Command,
+                    score,
+                })
+            }).collect();
+        items.sort_by_key(|item| std::cmp::Reverse(item.score));
+        items.truncate(20);
+        return Found { items, index_building: false, index_off: false, index_failed: false };
     }
     if let Some((word, term)) = query.trim().split_once(' ')
         && word.eq_ignore_ascii_case("emoji") && !term.trim().is_empty()
@@ -1311,7 +1340,9 @@ fn search_staged(
     }
     let mut local = search_local(query, engine, false);
     local.extend(saved_bookmark_items(saved, query));
+    local.extend(alias_items(query));
     local.extend(session_items(sessions, query));
+    local.extend(activity_items(query));
     publish(overlay_results(merge(query, local.clone(), Vec::new())));
     if stop() {
         return Found { items: local, index_building: false, index_off: !index_on, index_failed: false };
@@ -1329,6 +1360,38 @@ fn search_staged(
     }
     let items = commands::with(commands, overlay_results(merge(query, local, files.items)));
     Found { items, index_building: files.index_building, index_off: files.index_off, index_failed: files.index_failed }
+}
+
+fn activity_items(query: &str) -> Vec<Item> {
+    let query = fold(query.trim());
+    let title = t!("Dosya işlemleri");
+    let Some(score) = score(title, &query).or_else(|| score("file activity", &query)) else { return Vec::new() };
+    vec![Item {
+        target: Target::Command { does: commands::Does::ShowActivity },
+        title: title.to_string(),
+        detail: t!("Kopyalama, taşıma ve geri alma").to_string(),
+        section: Section::Command,
+        score,
+    }]
+}
+
+fn alias_items(query: &str) -> Vec<Item> {
+    let query = fold(query.trim().trim_start_matches('@'));
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let mut items: Vec<_> = crate::aliases::all().into_iter().filter_map(|(name, path)| {
+        let score = score(&name, &query)?;
+        Some(Item {
+            target: Target::Path { path: path.clone(), dir: true },
+            title: format!("@{name}"),
+            detail: path.display().to_string(),
+            section: Section::Bookmarks,
+            score,
+        })
+    }).collect();
+    items.sort_by_key(|item| std::cmp::Reverse(item.score));
+    items
 }
 
 fn session_items(sessions: &[String], query: &str) -> Vec<Item> {
