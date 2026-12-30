@@ -8,10 +8,10 @@
 
 <table align="center">
   <tr>
-    <td align="center" width="25%"><h3>0.1 s</h3>to open a folder of 100,000 files<br><sub>File Explorer: 1.15 s</sub></td>
-    <td align="center" width="25%"><h3>17×</h3>faster copying of 10,000 small files<br><sub>1.0 s, File Explorer: 17 s</sub></td>
-    <td align="center" width="25%"><h3>0.02 s</h3>to send 20,000 files to the Recycle Bin<br><sub>Windows' own engine: 2.3 s</sub></td>
-    <td align="center" width="25%"><h3>10×</h3>faster RAR than the official UnRAR<br><sub>our own engine, rarchive</sub></td>
+    <td align="center" width="25%"><h3>181 ms</h3>to open a folder of 100,000 files<br><sub>File Explorer: 2.43 s (13× slower)</sub></td>
+    <td align="center" width="25%"><h3>24×</h3>faster copying of 10,000 small files<br><sub>3.00 s, Windows: 72.0 s</sub></td>
+    <td align="center" width="25%"><h3>163×</h3>faster Recycle Bin (10,000 files)<br><sub>51 ms, Windows: 8.35 s</sub></td>
+    <td align="center" width="25%"><h3>20×</h3>faster ZIP extract (10,000 files)<br><sub>11.2 s, Windows: 220.2 s</sub></td>
   </tr>
 </table>
 
@@ -57,12 +57,36 @@
 
 <img alt="Opening folders: EasyFiles against File Explorer, Files, Arke and Sigma" src="docs/readme/compare-speed.png" width="100%">
 
-A folder of 100,000 files opens in 101 ms while EasyFiles runs in the background (Settings › EasyFiles and Windows), and in 237 ms from a
-cold start of the app; File Explorer takes 1.15 s. The numbers come from the speed test built into
-the app, Settings › System › Diagnostics, so you can check them on your own PC.
+### Real-world test results (EasyFiles v1.0.0)
+
+Measured directly with the built-in speed test (`Settings › System › Diagnostics`) on a real Windows PC:
+
+#### Opening a folder (time, CPU and memory)
+
+| Folder | EasyFiles (cold) | EasyFiles (in background) | File Explorer |
+|---|--:|--:|--:|
+| **Start (empty folder)** | 213 ms <sub>(CPU 234 ms · 39 MB)</sub> | **162 ms** <sub>(CPU 109 ms · 44 MB)</sub> | 1.89 s <sub>(CPU 2.45 s · 99 MB)</sub> |
+| **1,000 files** | 358 ms <sub>(CPU 750 ms · 48 MB)</sub> | **168 ms** <sub>(CPU 94 ms · 24 MB)</sub> | 2.05 s <sub>(CPU 2.77 s · 100 MB)</sub> |
+| **10,000 files** | 367 ms <sub>(CPU 672 ms · 51 MB)</sub> | **182 ms** <sub>(CPU 125 ms · 28 MB)</sub> | 2.06 s <sub>(CPU 2.81 s · 102 MB)</sub> |
+| **100,000 files** | 414 ms <sub>(CPU 1.00 s · 78 MB)</sub> | **181 ms** <sub>(CPU 234 ms · 48 MB)</sub> | 2.43 s <sub>(CPU 4.25 s · 124 MB)</sub> |
+| **2,000 pictures** | 219 ms <sub>(CPU 484 ms · 54 MB)</sub> | **203 ms** <sub>(CPU 125 ms · 23 MB)</sub> | 2.05 s <sub>(CPU 2.58 s · 101 MB)</sub> |
+
+#### EasyFiles' engines vs. Windows' engines
+
+| Operation | EasyFiles | Windows | Result | CPU (EasyFiles / Windows) | Memory delta |
+|---|--:|--:|--:|--:|--:|
+| **Copying: 10,000 small files** | **3.00 s** | 72.0 s | **24× faster** | 12.7 s / 71.4 s | +9 MB / +4 MB |
+| **Copying: one 1 GB file** | 2.01 s | **1.11 s** | 1.8× slower | 539 ms / 492 ms | +0 MB / +1 MB |
+| **Extracting a ZIP: 10,000 files** | **11.2 s** | 220.2 s | **20× faster** | 21.5 s / 232.3 s | +20 MB / +25 MB |
+| **Recycle Bin: 10,000 files** | **51 ms** | 8.35 s | **163× faster** | 172 ms / 11.3 s | +0 MB / +2 MB |
+| **Deleting for good: 10,000 files** | **1.76 s** | 13.5 s | **7.6× faster** | 5.42 s / 34.0 s | +1 MB / +45 MB |
+| **Moving on same drive: 10,000 files** | **13.4 s** | 203.0 s | **15× faster** | 14.2 s / 209.2 s | +17 MB / +259 MB |
+| **Search in subfolders** | **235 ms** <sub>(123,165 items)</sub> | — | **523,471 items/s** | 297 ms | +1 MB |
+
+<sub>Run the same test on your own PC under Settings › System › Diagnostics.</sub>
 
 <details>
-<summary><b>Every measurement, and how it was taken</b></summary>
+<summary><b>Upstream baseline measurements (reference machine)</b></summary>
 
 #### Opening a folder
 
