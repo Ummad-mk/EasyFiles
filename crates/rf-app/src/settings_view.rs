@@ -4299,7 +4299,7 @@ fn accent_card(p: &Palette, s: &Settings) -> AnyElement {
         Some(if crate::themes::has_accent(p.dark) {
             t!("Kullandığınız tema kendi vurgu rengini getiriyor, bu yüzden buradaki seçim şu an görünmüyor. Temayı değiştirince geçerli olur.")
         } else {
-            t!("Düğmelerin, seçimin ve vurguların rengi: Windows'unki, hazır renklerden biri ya da kendi yazdığınız renk.")
+            t!("Düğmelerin, seçimin ve vurguların rengi: Windows'unki, hazır renklerden biri ya da seçtiğiniz renk.")
         }),
         row.into_any_element(),
     )

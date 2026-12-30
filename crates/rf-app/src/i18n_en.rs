@@ -2813,6 +2813,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Ekle", "Add"),
     ("Tüm dosyalar", "All files"),
     ("Bu klasörde ara", "Search this folder"),
+    ("Düğmelerin, seçimin ve vurguların rengi: Windows'unki, hazır renklerden biri ya da seçtiğiniz renk.", "The color of buttons, selections and accents: Windows' color, a preset, or a color you choose."),
     ("Vurgu rengi", "Accent color"),
     ("Gizlenen sürücüler", "Hidden drives"),
     ("Bu sürücüyü gizle", "Hide this drive"),
