@@ -12,7 +12,9 @@ use windows::Win32::Foundation::HWND as MenuOwner;
 type MenuOwner = isize;
 
 pub(super) fn menu_key(key: &str, m: &Modifiers) -> bool {
-    !m.control && !m.alt && !m.platform && matches!((key, m.shift), ("right" | "menu", false) | ("f10", true))
+    !m.alt && !m.platform
+        && ((!m.control && matches!((key, m.shift), ("right" | "menu", false) | ("f10", true)))
+            || (m.control && !m.shift && key == "k"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,6 +327,8 @@ mod tests {
         assert!(menu_key("right", &plain));
         assert!(menu_key("menu", &plain));
         assert!(menu_key("f10", &Modifiers { shift: true, ..plain }));
+        assert!(menu_key("k", &Modifiers { control: true, ..plain }));
+        assert!(!menu_key("k", &plain));
         assert!(!menu_key("right", &Modifiers { shift: true, ..plain }));
         assert!(!menu_key("right", &Modifiers { control: true, ..plain }));
         assert!(!menu_key("left", &plain));

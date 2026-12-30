@@ -432,6 +432,7 @@ pub const EN: &[(&str, &str)] = &[
     ("İptal edildi", "Cancelled"),
     ("Hata:", "Error:"),
     ("İşlemler", "Operations"),
+    ("Ctrl+K: işlemler", "Ctrl+K: actions"),
     ("Geri alınıyor: yeniden adlandırma →", "Undoing rename →"),
     ("Geri dönüşüm kutusundan geri yükleniyor:", "Restoring from Recycle Bin:"),
     ("öğeler geri dönüşüm kutusunda bulunamadı", "items were not found in the Recycle Bin"),

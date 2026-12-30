@@ -2950,6 +2950,7 @@ impl Render for QuickSearch {
         let held_key = last_key(&preview_keys).to_string();
         // (the preview keys are asked first: with Ctrl+F for them, the hint would name a key that does something else)
         let find_hint = preview_keys != "ctrl-f";
+        let actions_hint = preview_keys != "ctrl-k";
         let preview_hint: SharedString = if preview_keys.is_empty() {
             t!("Shift+Enter: önizle").into()
         } else {
@@ -3014,7 +3015,10 @@ impl Render for QuickSearch {
                         return;
                     }
                 }
-                if result_menu::menu_key(key, m) && (n > 0 || this.items_generation != this.generation) {
+                if result_menu::menu_key(key, m)
+                    && !(key == "k" && preview_keys == "ctrl-k")
+                    && (n > 0 || this.items_generation != this.generation)
+                {
                     cx.stop_propagation();
                     this.menu_requested = true;
                     cx.notify();
@@ -3157,7 +3161,9 @@ impl Render for QuickSearch {
                             } else if !on_command {
                                 hints.push(t!("Ctrl+Enter: klasörde göster").into());
                                 hints.push(preview_hint.clone());
-                                hints.push(format!("{} {}", "\u{2192}", t!("İşlemler")).into());
+                                if actions_hint {
+                                    hints.push(t!("Ctrl+K: işlemler").into());
+                                }
                             }
                             if find_hint {
                                 hints.push(format!("Ctrl+F: {}", t!("Her yerde ara")).into());
