@@ -222,6 +222,11 @@ fn zone_named(key: &str) -> Option<windows::Win32::System::Time::DYNAMIC_TIME_ZO
     time_zones().get(&key.to_ascii_lowercase()).copied()
 }
 
+/// The current time in a Windows time zone, including daylight saving time.
+pub fn time_in_zone(key: &str) -> Option<ClockTime> {
+    OtherClock { name: String::new(), zone: zone_named(key)? }.now()
+}
+
 impl OtherClock {
     /// The time on this clock now.
     pub fn now(&self) -> Option<ClockTime> {

@@ -33,6 +33,25 @@ fn time_in_zone(query: &str) -> Option<String> {
         return None;
     }
     let zone = zone.trim();
+    #[cfg(windows)]
+    if !zone.get(..3).is_some_and(|prefix| prefix.eq_ignore_ascii_case("utc")) {
+        let key = match zone.to_ascii_lowercase().as_str() {
+            "london" => "GMT Standard Time",
+            "new york" => "Eastern Standard Time",
+            "los angeles" => "Pacific Standard Time",
+            "chicago" => "Central Standard Time",
+            "denver" => "Mountain Standard Time",
+            "paris" | "berlin" | "rome" => "W. Europe Standard Time",
+            "dubai" => "Arabian Standard Time",
+            "delhi" | "mumbai" | "kolkata" => "India Standard Time",
+            "tokyo" => "Tokyo Standard Time",
+            "sydney" => "AUS Eastern Standard Time",
+            "singapore" => "Singapore Standard Time",
+            _ => zone,
+        };
+        let time = rf_win::popup::clock::time_in_zone(key)?;
+        return Some(format!("{:04}-{:02}-{:02} {:02}:{:02} {}", time.year, time.month, time.day, time.hour, time.minute, zone));
+    }
     let prefix = zone.get(..3)?;
     if !prefix.eq_ignore_ascii_case("utc") {
         return None;
@@ -311,9 +330,11 @@ mod tests {
         for query in ["time UTC", "time utc+05:30", "time UTC-4"] {
             assert!(answer(query).is_some(), "{query}");
         }
-        for query in ["time UTC+24", "time UTC+01:60", "time UTC+2:3", "time London"] {
+        for query in ["time UTC+24", "time UTC+01:60", "time UTC+2:3", "time NotAZone"] {
             assert!(answer(query).is_none(), "{query}");
         }
+        #[cfg(windows)]
+        assert!(answer("time London").is_some());
     }
 
     #[test]
