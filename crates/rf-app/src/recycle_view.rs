@@ -1091,7 +1091,7 @@ const ROW_PICTURE: f32 = 24.;
 /// other items, while it is being made, and with thumbnails switched off.
 fn bin_thumb(images: &Entity<ImageCache>, it: &RecycleItem, cx: &mut Context<RecycleView>) -> Option<std::sync::Arc<RenderImage>> {
     use crate::icons::Category;
-    if it.is_dir || !matches!(row_category(it), Category::Image | Category::Video) || !cx.global::<crate::settings::Settings>().show_thumbnails {
+    if it.is_dir || !matches!(row_category(it), Category::Image | Category::Video) || !cx.global::<crate::settings::Settings>().thumbnails_for(false) {
         return None;
     }
     let path = std::path::Path::new(&it.parsing_path);
@@ -1136,7 +1136,7 @@ impl Render for BinPictureTip {
 fn picture_tip(images: &Entity<ImageCache>, rows: &Rows, i: usize, cx: &App) -> Option<impl Fn(&mut Window, &mut App) -> AnyView + 'static> {
     use crate::icons::Category;
     let it = &rows[i];
-    if it.is_dir || !matches!(row_category(it), Category::Image | Category::Video) || !cx.global::<crate::settings::Settings>().show_thumbnails {
+    if it.is_dir || !matches!(row_category(it), Category::Image | Category::Video) || !cx.global::<crate::settings::Settings>().thumbnails_for(false) {
         return None;
     }
     // The immutable batch keeps the right item through a sort. Build the cache key only on hover.

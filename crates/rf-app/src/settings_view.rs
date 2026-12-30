@@ -9726,6 +9726,13 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     ]);
     part_at(out.len(), Sub::Performance);
     out.extend(vec![
+        card(
+            p,
+            L::Activity,
+            t!("Hafif mod"),
+            Some(t!("Animasyonları ve küçük resimleri kapatır. Pilde indeksleme için tek iş parçacığı kullanır. Diğer ayarlarınız korunur.")),
+            sw("lightweight-mode", p, s.lightweight_mode, |s, v| s.lightweight_mode = v),
+        ),
         shell(p)
             .child(card_body(
                 p,

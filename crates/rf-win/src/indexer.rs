@@ -23,6 +23,20 @@ use parking_lot::{Condvar, Mutex, RwLock, RwLockReadGuard};
 
 use crate::nameindex::Index;
 
+static LIGHTWEIGHT: AtomicBool = AtomicBool::new(false);
+
+pub fn set_lightweight(enabled: bool) {
+    LIGHTWEIGHT.store(enabled, Ordering::Relaxed);
+}
+
+pub(crate) fn lightweight_on_battery() -> bool {
+    if !LIGHTWEIGHT.load(Ordering::Relaxed) {
+        return false;
+    }
+    let battery = crate::sysstatus::power::read();
+    battery.present && !battery.on_ac
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     /// Nothing usable yet: the first walk is running.

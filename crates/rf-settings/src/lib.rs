@@ -1387,6 +1387,8 @@ pub struct Settings {
     pub preview_autoplay_audio: bool,
     pub preview_narrow_mode: NarrowPreviewMode,
     pub renderer: RendererPref,
+    /// Reduce animations and thumbnails and limit indexing workers while on battery.
+    pub lightweight_mode: bool,
     pub restore_session: bool,
     /// Last session's tab locations ("" = Home).
     pub session_tabs: Vec<String>,
@@ -2883,6 +2885,7 @@ impl Default for Settings {
             preview_autoplay_audio: false,
             preview_narrow_mode: NarrowPreviewMode::Hide,
             renderer: RendererPref::Auto,
+            lightweight_mode: false,
             type_to_filter: false,
             filter_arrow_navigation: false,
             type_to_search: false,
@@ -3374,7 +3377,7 @@ impl Settings {
     /// Whether an item of a list gets a picture of what is in it: `show_thumbnails`, less the folders when they are to keep their
     /// plain icon (`hide_folder_thumbnails`).
     pub fn thumbnails_for(&self, is_dir: bool) -> bool {
-        self.show_thumbnails && !(is_dir && self.hide_folder_thumbnails)
+        self.show_thumbnails && !self.lightweight_mode && !(is_dir && self.hide_folder_thumbnails)
     }
 
     /// Whether a sidebar section is folded shut (`sidebar_folded`).
@@ -3845,6 +3848,17 @@ mod locked_file_tests {
 #[cfg(test)]
 mod thumbnail_tests {
     use super::Settings;
+
+    #[test]
+    fn lightweight_mode_temporarily_hides_thumbnails() {
+        let mut settings = Settings::default();
+        assert!(settings.thumbnails_for(false));
+        settings.lightweight_mode = true;
+        assert!(!settings.thumbnails_for(false));
+        assert!(!settings.thumbnails_for(true));
+        settings.lightweight_mode = false;
+        assert!(settings.thumbnails_for(false));
+    }
 
     #[test]
     fn folders_can_keep_their_plain_icon_while_files_show_pictures() {

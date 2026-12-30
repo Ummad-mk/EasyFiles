@@ -25,6 +25,7 @@ impl SettingsExt for Settings {
 
     fn apply_side_effects(&self) {
         rf_core::history::HOME_AS_THIS_PC.store(self.home_as_this_pc, Ordering::Relaxed);
+        rf_win::indexer::set_lightweight(self.lightweight_mode);
         sync_name_index(self.name_index, &self.index_excluded, &self.index_let_in, self.index_hard_drives, &self.index_drives, &self.index_clouds);
         crate::folder_history::set_excluded(&self.history_excluded);
         crate::i18n::set(self.language);
@@ -80,7 +81,7 @@ impl SettingsExt for Settings {
         self.apply_text_size();
         COMMAND_BAR_HEIGHT.store(self.command_bar_height, Ordering::Relaxed);
         MAIN_ONLY.store(main_window_only(self.backdrop), Ordering::Relaxed);
-        ANIM.store(self.animations as u8, Ordering::Relaxed);
+        ANIM.store(if self.lightweight_mode { AnimPref::Off as u8 } else { self.animations as u8 }, Ordering::Relaxed);
         FOLDER_ANIM.store(self.folder_animations.to_u8(), Ordering::Relaxed);
         FOLDER_ANIM_SPEED.store(self.folder_animation_speed, Ordering::Relaxed);
         SCROLLBAR_ALWAYS.store(self.scrollbar_always, Ordering::Relaxed);

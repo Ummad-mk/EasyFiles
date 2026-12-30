@@ -37,6 +37,7 @@ pub fn roots_for_letters(_letters: &[String]) -> Vec<PathBuf> { Vec::new() }
 pub fn entries_so_far() -> Vec<(PathBuf, usize)> { Vec::new() }
 pub fn release_drive(_letter: char) -> usize { 0 }
 pub fn wake() {}
+pub fn set_lightweight(_enabled: bool) {}
 
 // Pass one literal word to Baloo. Its query operators and glob syntax differ
 // from EasyFiles, so check the full expression again using the normal matcher.

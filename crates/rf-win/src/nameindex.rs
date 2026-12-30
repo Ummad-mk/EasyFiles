@@ -669,7 +669,7 @@ fn walk<'s>(sc: &rayon::Scope<'s>, b: &'s Build<'s>, dir: PathBuf, id: u32) {
 /// that disk goes first. WHY (reported on Reddit after 0.8.8: "After launching it for the first time, all my mechanical hard disks were
 /// going crazy! I could hear them so very loud"). An SSD keeps the parallel walk at below-normal priority.
 fn pool(spinning: bool) -> rayon::ThreadPool {
-    let threads = if spinning { 1 } else { std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(4, 8) };
+    let threads = if spinning || crate::indexer::lightweight_on_battery() { 1 } else { std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(4, 8) };
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .thread_name(|i| format!("rf-index-{i}"))

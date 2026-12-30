@@ -870,6 +870,7 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("dismissed_update", Some(Updates), Top),
     // 1.11 Performance
     p("renderer", Some(Performance), Top),
+    p("lightweight_mode", Some(Performance), Top),
     p("thumb_cache_mb", Some(Performance), Top),
     p("thumb_disk_cache", Some(Performance), Top),
     p("thumb_disk_mb", Some(Performance), Child),
@@ -1573,6 +1574,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("hypersnip_snip", "Ekran alıntısını hypersnip alsın", Shown::Switch),
     ("hyperdrive_enabled", "hyperdrive hesaplarını göster", Shown::Switch),
     ("renderer", "Çizim", Shown::Name),
+    ("lightweight_mode", "Hafif mod", Shown::Switch),
     ("show_perf_info", "Durum çubuğunda performans bilgisi", Shown::Switch),
     ("git_integration", "Git durumunu göster", Shown::Switch),
     ("ide_button", "Durum çubuğunda \"Düzenleyicide aç\" düğmesi", Shown::Name),
