@@ -1934,6 +1934,7 @@ pub struct QuickSearch {
     frame: Option<Point<Pixels>>,
     /// Where the pointer was last seen over the bar's rows: a row that comes to lie under a pointer at rest is not picked.
     pointer: Option<Point<Pixels>>,
+    hovered_target: Option<String>,
     /// DirectLook shows a row of this list (until [`preview_closed`]).
     previewing: bool,
     /// When the user's own keys opened the preview, while they are still down ([`Self::preview_let_go`]).
@@ -2042,6 +2043,7 @@ impl QuickSearch {
             placed: asked,
             frame: None,
             pointer: None,
+            hovered_target: None,
             previewing: false,
             preview_held: None,
             preview_wanted: false,
@@ -2126,6 +2128,7 @@ impl QuickSearch {
 
     fn run_search(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
+        self.hovered_target = None;
         self.menu_requested = false;
         self.drag_press = None;
         let generation = self.generation;
@@ -2244,9 +2247,8 @@ impl QuickSearch {
     }
 
     /// The open preview goes to the row that is selected now, as it follows the selection in a folder.
-    fn follow_preview(&self, cx: &App) {
+    fn follow_preview(&self, _cx: &App) {
         if self.previewing
-            && !cx.global::<Settings>().quick_search_preview_keys.is_empty()
             && let Some(Target::Path { path, .. }) = self.items.get(self.selected).map(|i| &i.target)
         {
             crate::look::ipc::send(crate::look::ipc::Msg::Follow(path.clone()), false);
@@ -2772,6 +2774,7 @@ impl Render for QuickSearch {
             }
             child += 1;
             let sel = ix == self.selected;
+            let hover_target = item.target.key();
             let title: SharedString = match &item.target {
                 Target::Web { query } => format!("\u{201c}{query}\u{201d} {}", t!("için webde ara")).into(),
                 _ => item.title.clone().into(),
@@ -2805,6 +2808,13 @@ impl Render for QuickSearch {
                     .when(bar, |d| d.border_1().border_color(if sel { p.accent.opacity(0.65) } else { transparent_black() }))
                     .when(sel && bar, |d| d.bg(p.selection))
                     .when(sel && bar, |d| d.bg(p.accent.opacity(0.14)))
+                    .on_hover(cx.listener(move |this, on: &bool, _, _| {
+                        if *on {
+                            this.hovered_target = Some(hover_target.clone());
+                        } else if this.hovered_target.as_ref() == Some(&hover_target) {
+                            this.hovered_target = None;
+                        }
+                    }))
                     // the bar has one marked row: the pointer moves the selection
                     .when(bar, |d| {
                         d.on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
@@ -2987,6 +2997,23 @@ impl Render for QuickSearch {
                 }
                 let m = &ev.keystroke.modifiers;
                 let key = ev.keystroke.key.as_str();
+                if key == "space" && !m.control && !m.alt && !m.shift && !m.platform {
+                    let hovered = this.hovered_target.as_ref().and_then(|target| {
+                        this.items.iter().position(|item| item.target.key() == *target && matches!(item.target, Target::Path { .. }))
+                    });
+                    if this.previewing || (this.items_generation == this.generation && hovered.is_some()) {
+                        cx.stop_propagation();
+                        if !ev.is_held {
+                            if let Some(ix) = hovered {
+                                this.selected = ix;
+                            }
+                            this.toggle_preview(cx);
+                            this.preview_held = None;
+                            cx.notify();
+                        }
+                        return;
+                    }
+                }
                 if result_menu::menu_key(key, m) && (n > 0 || this.items_generation != this.generation) {
                     cx.stop_propagation();
                     this.menu_requested = true;
@@ -3046,7 +3073,7 @@ impl Render for QuickSearch {
                         this.activate(How::from_keys(m.control, m.shift), cx);
                     }
                     // (the preview first, then the search)
-                    "escape" if !preview_keys.is_empty() && this.previewing => {
+                    "escape" if this.previewing => {
                         cx.stop_propagation();
                         this.toggle_preview(cx);
                     }
