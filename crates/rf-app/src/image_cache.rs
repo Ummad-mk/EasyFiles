@@ -265,11 +265,10 @@ pub(crate) fn drop_shared_thumbs() {
     drop(old);
 }
 
-/// Drops all process-wide caches retained across windows when entering idle background mode.
+/// Drops large process-wide caches when entering idle background mode while keeping the tiny
+/// generic file-type icon table (`SHARED_ICONS`) so warm reopens paint real icons on the first frame.
 pub(crate) fn drop_all_idle_caches() {
     drop_shared_thumbs();
-    let old_icons = SHARED_ICONS.lock().ok().and_then(|mut m| m.take());
-    drop(old_icons);
     if let Some(m) = FOLDER_CHECK_DONE.get()
         && let Ok(mut g) = m.lock()
     {

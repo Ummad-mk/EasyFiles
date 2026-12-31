@@ -230,7 +230,6 @@ impl Plan {
         rename: bool,
         name: Option<&std::ffi::OsStr>,
         dest_names: Option<&HashSet<String>>,
-        src_attrs: Option<&HashMap<String, (bool, bool)>>,
     ) {
         let Some(name) = name.or(src.file_name()) else {
             self.whole.push(src.to_path_buf());
@@ -238,25 +237,6 @@ impl Plan {
         };
         let dst = dest_dir.join(name);
         let dst_absent = dest_names.is_some_and(|names| !names.contains(&name.to_string_lossy().to_lowercase()));
-        // Fast path for batch same-drive file renames: use the single directory listing when available
-        // to avoid 10,000 per-file symlink_metadata syscalls.
-        if rename && dst_absent
-            && let Some(attrs) = src_attrs
-            && let Some(&(is_dir, is_reparse_pt)) = src.file_name().and_then(|n| attrs.get(&n.to_string_lossy().to_lowercase()))
-        {
-            if is_reparse_pt || (is_dir && inside(dest_dir, src)) {
-                self.whole.push(src.to_path_buf());
-                return;
-            }
-            if !is_dir {
-                if !self.taken.contains(&key(&dst)) {
-                    self.taken.insert(key(&dst));
-                    self.jobs.push(Job { src: src.into(), dst: dst.clone(), size: RENAME_WEIGHT, op: Op::Rename, replace: false, resume: false });
-                    self.undo.push((src.into(), dst));
-                    return;
-                }
-            }
-        }
         let meta = match std::fs::symlink_metadata(exact(src)) {
             Ok(m) if !is_reparse(&m) => m,
             _ => {
@@ -524,30 +504,8 @@ fn plan(sources: &[PathBuf], dest_dir: &Path, rename: bool, names: &Names) -> Pl
     } else {
         None
     };
-    // When all batch rename sources share one parent folder, read their attributes in one pass too.
-    let src_attrs: Option<HashMap<String, (bool, bool)>> = if rename && sources.len() >= 16 {
-        let parent = sources[0].parent();
-        if let Some(parent) = parent.filter(|par| sources.iter().all(|s| s.parent() == Some(par))) {
-            let mut map = HashMap::new();
-            const DIR: u32 = windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY.0;
-            const REPARSE: u32 = windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT.0;
-            let res = crate::search::for_each_raw(parent, |w| {
-                let c = &w.cFileName;
-                if c[0] == b'.' as u16 && (c[1] == 0 || (c[1] == b'.' as u16 && c[2] == 0)) {
-                    return;
-                }
-                let a = w.dwFileAttributes;
-                map.insert(crate::wide::from_wide(c).to_lowercase(), (a & DIR != 0, a & REPARSE != 0));
-            });
-            res.ok().map(|_| map)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
     for s in sources {
-        p.top_with_dest(s, dest_dir, rename, names.get(s).map(|n| n.as_os_str()), dest_names.as_ref(), src_attrs.as_ref());
+        p.top_with_dest(s, dest_dir, rename, names.get(s).map(|n| n.as_os_str()), dest_names.as_ref());
     }
     p
 }
@@ -697,8 +655,9 @@ fn copies_restartably(journal: bool, size: u64, src: &Path, dst: &Path) -> bool 
 
 /// A file of at least this size takes the unbuffered sequential fast path when not restartable.
 const DIRECT_COPY_MIN: u64 = 64 << 20;
-/// Two alternating aligned buffers for overlapped read-ahead / write-behind on large copies.
+/// Four aligned 4 MB buffers keep NVMe read and write queues pipelined simultaneously.
 const DIRECT_BUF: usize = 4 << 20;
+const DIRECT_SLOTS: usize = 4;
 const DIRECT_ALIGN: usize = 4096;
 
 /// Returns true when `src` has only the default unnamed data stream (`::$DATA`).
@@ -811,18 +770,18 @@ fn try_copy_file_direct(src: &Path, dst: &Path, size: u64, run: &Run) -> Option<
         return None;
     }
 
-    let (Ok(ev_r), Ok(ev_w)) = (unsafe { CreateEventW(None, true, false, None) }, unsafe { CreateEventW(None, true, false, None) }) else {
-        drop(dst_h);
-        let _ = std::fs::remove_file(exact(dst));
-        return None;
-    };
-    let (ev_r, ev_w) = (OwnedHandle(ev_r), OwnedHandle(ev_w));
-
-    let mut bufs = [AlignedBuf::new(DIRECT_BUF), AlignedBuf::new(DIRECT_BUF)];
-    let mut read_off = 0u64;
-    let mut sent = 0u64;
-    let mut cur = 0usize;
-    let mut write_pending: Option<(OVERLAPPED, usize, u64)> = None;
+    let mut bufs: Vec<AlignedBuf> = (0..DIRECT_SLOTS).map(|_| AlignedBuf::new(DIRECT_BUF)).collect();
+    let mut ovs: Vec<Box<OVERLAPPED>> = (0..DIRECT_SLOTS).map(|_| Box::new(OVERLAPPED::default())).collect();
+    let mut evs: Vec<OwnedHandle> = Vec::with_capacity(DIRECT_SLOTS);
+    for _ in 0..DIRECT_SLOTS {
+        let Ok(ev) = (unsafe { CreateEventW(None, true, false, None) }) else {
+            drop(evs);
+            drop(dst_h);
+            let _ = std::fs::remove_file(exact(dst));
+            return None;
+        };
+        evs.push(OwnedHandle(ev));
+    }
 
     let set_ov = |ov: &mut OVERLAPPED, off: u64, ev: windows::Win32::Foundation::HANDLE| {
         *ov = OVERLAPPED::default();
@@ -831,49 +790,52 @@ fn try_copy_file_direct(src: &Path, dst: &Path, size: u64, run: &Run) -> Option<
         ov.hEvent = ev;
     };
 
-    let finish_write = |pending: Option<(OVERLAPPED, usize, u64)>, sent: &mut u64| -> windows::core::Result<()> {
-        if let Some((ov, _idx, chunk_real)) = pending {
-            let mut wrote = 0u32;
-            unsafe { GetOverlappedResult(dst_h.0, &ov, &mut wrote, true) }?;
-            *sent += chunk_real;
-            run.add(chunk_real, None);
-        }
-        Ok(())
-    };
+    let mut idle: std::collections::VecDeque<usize> = (0..DIRECT_SLOTS).collect();
+    let mut reading: std::collections::VecDeque<(usize, u64, u64, usize)> = std::collections::VecDeque::new();
+    let mut writing: std::collections::VecDeque<(usize, u64)> = std::collections::VecDeque::new();
+    let mut read_off = 0u64;
 
     let result: windows::core::Result<()> = (|| {
-        while read_off < size {
+        while read_off < size || !reading.is_empty() || !writing.is_empty() {
             if run.cancelled() {
                 return Err(windows::core::Error::from_hresult(windows::core::HRESULT(0x8007_04C7u32 as i32))); // ERROR_CANCELLED
             }
-            let chunk_real = (size - read_off).min(DIRECT_BUF as u64);
-            let chunk_aligned = chunk_real.next_multiple_of(DIRECT_ALIGN as u64) as usize;
-            let mut ov_r = OVERLAPPED::default();
-            set_ov(&mut ov_r, read_off, ev_r.0);
-            let r = unsafe { ReadFile(src_h.0, Some(bufs[cur].as_mut_slice(chunk_aligned)), None, Some(&mut ov_r)) };
-            if r.is_err() && unsafe { GetLastError() } != ERROR_IO_PENDING {
-                r?;
+            // Keep all idle slots reading ahead so NVMe read & write pipelines stay saturated.
+            while read_off < size && let Some(slot) = idle.pop_front() {
+                let chunk_real = (size - read_off).min(DIRECT_BUF as u64);
+                let chunk_aligned = chunk_real.next_multiple_of(DIRECT_ALIGN as u64) as usize;
+                let off = read_off;
+                set_ov(&mut ovs[slot], off, evs[slot].0);
+                let r = unsafe { ReadFile(src_h.0, Some(bufs[slot].as_mut_slice(chunk_aligned)), None, Some(&mut *ovs[slot])) };
+                if r.is_err() && unsafe { GetLastError() } != ERROR_IO_PENDING {
+                    idle.push_back(slot);
+                    r?;
+                }
+                reading.push_back((slot, off, chunk_real, chunk_aligned));
+                read_off += chunk_real;
             }
-            let mut got = 0u32;
-            unsafe { GetOverlappedResult(src_h.0, &ov_r, &mut got, true) }?;
-            if (got as u64) < chunk_real {
-                return Err(windows::core::Error::from_hresult(windows::core::HRESULT(0x8007_0026u32 as i32))); // ERROR_HANDLE_EOF
+            if let Some((slot, off, chunk_real, chunk_aligned)) = reading.pop_front() {
+                let mut got = 0u32;
+                unsafe { GetOverlappedResult(src_h.0, &*ovs[slot], &mut got, true) }?;
+                if (got as u64) < chunk_real {
+                    return Err(windows::core::Error::from_hresult(windows::core::HRESULT(0x8007_0026u32 as i32))); // ERROR_HANDLE_EOF
+                }
+                set_ov(&mut ovs[slot], off, evs[slot].0);
+                let w = unsafe { WriteFile(dst_h.0, Some(bufs[slot].as_slice(chunk_aligned)), None, Some(&mut *ovs[slot])) };
+                if w.is_err() && unsafe { GetLastError() } != ERROR_IO_PENDING {
+                    idle.push_back(slot);
+                    w?;
+                }
+                writing.push_back((slot, chunk_real));
+                continue;
             }
-
-            // Wait for the previous overlapped write before reusing its buffer.
-            finish_write(write_pending.take(), &mut sent)?;
-
-            let mut ov_w = OVERLAPPED::default();
-            set_ov(&mut ov_w, read_off, ev_w.0);
-            let w = unsafe { WriteFile(dst_h.0, Some(bufs[cur].as_slice(chunk_aligned)), None, Some(&mut ov_w)) };
-            if w.is_err() && unsafe { GetLastError() } != ERROR_IO_PENDING {
-                w?;
+            if let Some((slot, chunk_real)) = writing.pop_front() {
+                let mut wrote = 0u32;
+                unsafe { GetOverlappedResult(dst_h.0, &*ovs[slot], &mut wrote, true) }?;
+                run.add(chunk_real, None);
+                idle.push_back(slot);
             }
-            write_pending = Some((ov_w, cur, chunk_real));
-            read_off += chunk_real;
-            cur ^= 1;
         }
-        finish_write(write_pending.take(), &mut sent)?;
         // Trim padding back to the exact file length.
         let eof_exact = FILE_END_OF_FILE_INFO { EndOfFile: size as i64 };
         unsafe { SetFileInformationByHandle(dst_h.0, FileEndOfFileInfo, (&raw const eof_exact).cast(), std::mem::size_of::<FILE_END_OF_FILE_INFO>() as u32) }?;
@@ -884,8 +846,25 @@ fn try_copy_file_direct(src: &Path, dst: &Path, size: u64, run: &Run) -> Option<
         Ok(())
     })();
 
-    drop(ev_w);
-    drop(ev_r);
+    // Ensure the kernel finishes/cancels every in-flight overlapped operation before freeing buffers.
+    if result.is_err() {
+        unsafe {
+            let _ = windows::Win32::System::IO::CancelIo(src_h.0);
+            let _ = windows::Win32::System::IO::CancelIo(dst_h.0);
+        }
+        for (slot, _, _, _) in reading.drain(..) {
+            let mut n = 0u32;
+            let _ = unsafe { GetOverlappedResult(src_h.0, &*ovs[slot], &mut n, true) };
+        }
+        for (slot, _) in writing.drain(..) {
+            let mut n = 0u32;
+            let _ = unsafe { GetOverlappedResult(dst_h.0, &*ovs[slot], &mut n, true) };
+        }
+    }
+
+    drop(evs);
+    drop(ovs);
+    drop(bufs);
     drop(dst_h);
     drop(src_h);
 
@@ -1289,14 +1268,7 @@ fn run_jobs_with_mkdir(
     let next = AtomicUsize::new(0);
     let failed = Mutex::new(Vec::new());
     let done_flags: Vec<std::sync::atomic::AtomicBool> = (0..jobs.len()).map(|_| std::sync::atomic::AtomicBool::new(false)).collect();
-    // Renaming thousands of files into the same NTFS directory contends on its B-tree lock;
-    // capping fan-out reduces contention.
-    let all_renames = !jobs.is_empty() && jobs.iter().all(|j| j.op == Op::Rename);
-    let single_dest = all_renames && {
-        let first = jobs[0].dst.parent();
-        first.is_some() && jobs.iter().all(|j| j.dst.parent() == first)
-    };
-    let workers = if single_dest { threads.min(4) } else { threads }.clamp(1, jobs.len().max(1));
+    let workers = threads.clamp(1, jobs.len().max(1));
     std::thread::scope(|s| {
         for _ in 0..workers {
             s.spawn(|| {
@@ -1357,19 +1329,22 @@ fn run_jobs_with_mkdir(
         .map(|i| (jobs[i].src.clone(), jobs[i].dst.clone()))
         .collect();
     let done_indices: Vec<usize> = done_flags.iter().enumerate().filter_map(|(i, f)| f.load(Ordering::Acquire).then_some(i)).collect();
-    let done_pairs: HashSet<(&Path, &Path)> = done_indices.iter().map(|&i| (jobs[i].src.as_path(), jobs[i].dst.as_path())).collect();
-    let job_pairs: HashSet<(&Path, &Path)> = jobs.iter().map(|j| (j.src.as_path(), j.dst.as_path())).collect();
-    let undo: Vec<(PathBuf, PathBuf)> = p
-        .undo
-        .into_iter()
-        .filter(|(s, d)| {
-            if job_pairs.contains(&(s.as_path(), d.as_path())) {
-                done_pairs.contains(&(s.as_path(), d.as_path()))
-            } else {
-                !cancelled || done_indices.iter().any(|&i| jobs[i].dst.starts_with(d))
-            }
-        })
-        .collect();
+    let undo: Vec<(PathBuf, PathBuf)> = if failed.is_empty() && !cancelled {
+        p.undo
+    } else {
+        let done_pairs: HashSet<(&Path, &Path)> = done_indices.iter().map(|&i| (jobs[i].src.as_path(), jobs[i].dst.as_path())).collect();
+        let job_pairs: HashSet<(&Path, &Path)> = jobs.iter().map(|j| (j.src.as_path(), j.dst.as_path())).collect();
+        p.undo
+            .into_iter()
+            .filter(|(s, d)| {
+                if job_pairs.contains(&(s.as_path(), d.as_path())) {
+                    done_pairs.contains(&(s.as_path(), d.as_path()))
+                } else {
+                    !cancelled || done_indices.iter().any(|&i| jobs[i].dst.starts_with(d))
+                }
+            })
+            .collect()
+    };
     let before_resume = already.len();
     let mut copied = already;
     copied.extend(done_indices.into_iter().filter(|&i| jobs[i].op == Op::Copy).map(|i| (jobs[i].src.clone(), jobs[i].dst.clone())));

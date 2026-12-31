@@ -874,6 +874,14 @@ pub(crate) fn activate_main_services(cx: &mut App) {
     cx.spawn(async move |cx| {
         defer_services.await;
         let _ = cx.update(|cx| {
+            #[cfg(windows)]
+            if !background::side_process() && !background::one_shot() {
+                clip_panel::sync(cx);
+            }
+            if !background::DOCK_PROCESS.load(std::sync::atomic::Ordering::Relaxed) {
+                app_icon::reapply(cx.global::<settings::Settings>().app_icon.clone());
+                tags::prune_gone(cx);
+            }
             organizer::init(cx);
             ferry::init(cx);
         });
@@ -2219,6 +2227,12 @@ pub fn main() {
     rf_win::ctxmenu::on_active_look(|on| gpui_platform_windows::KEEP_ACTIVE_LOOK.store(on, std::sync::atomic::Ordering::Relaxed));
     gpui_platform_windows::hybrid::set_mode(settings::start_renderer_mode(dock));
     // (the first window on the CPU renderer or on the card: what this machine was like the last time, see `fast_start`)
+    // Start reading the launch folder in parallel with GPUI/D3D11 and settings startup.
+    if !dock && !bar_preview && pick.is_none() && !quick_search && !snip_only && !no_window && !background_start && !open_look_settings
+        && let Some(Location::Path(p)) = &start
+    {
+        launch_prefetch::start(p);
+    }
     fast_start::before_app(!dock && !bar_preview && pick.is_none() && !quick_search && !snip_only && !no_window && !open_look_settings);
     start_mark("before the app");
     run_ui(rf_ui::Interface::Workspace, move |cx| {
@@ -2233,14 +2247,6 @@ pub fn main() {
             s
         });
         start_mark("settings loaded");
-        #[cfg(windows)]
-        if !dock && !background::side_process() && !background::one_shot() && pick.is_none() && !bar_preview && !snip_only {
-            clip_panel::sync(cx);
-        }
-        // (an update may have written the shortcuts again: the chosen icon goes back on them)
-        if !dock {
-            app_icon::reapply(cx.global::<settings::Settings>().app_icon.clone());
-        }
         rf_core::sort::set_turkish_collation(rf_win::encoding::user_locale_is_turkish());
         // (names the way Explorer orders them: pinyin on a Chinese Windows, accents beside their
         // base letter, issue 1071)
@@ -2253,10 +2259,6 @@ pub fn main() {
         settings::prewarm_icon_pack(cx);
         cx.set_global(tags::load());
         cx.set_global(stopped_drives::StoppedDrives::default());
-        // (the file manager alone tidies the tags: the dock process has its own copy of them, and one writer is enough)
-        if !background::DOCK_PROCESS.load(std::sync::atomic::Ordering::Relaxed) {
-            tags::prune_gone(cx);
-        }
         let ops = cx.new(status_center::Ops::new);
         // the Status Center flyout is its own Acrylic window, opened/closed with `open`
         cx.observe(&ops, |ops, cx| {

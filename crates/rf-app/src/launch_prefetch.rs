@@ -53,7 +53,7 @@ pub fn start(path: &Path) {
     let stop = cancel.clone();
     let dir = path.to_path_buf();
     let spawned = std::thread::Builder::new().name("rf-list-ahead".into()).spawn(move || {
-        let r = rf_win::list_dir(&dir, 512, &|| stop.load(Ordering::Relaxed), &mut |b| {
+        let r = rf_win::list_dir(&dir, 2048, &|| stop.load(Ordering::Relaxed), &mut |b| {
             let _ = tx.send(Piece::Batch(b));
         })
         .map_err(|e| e.to_string());

@@ -46,6 +46,8 @@ struct Shared {
     failed: AtomicBool,
     /// Stop writing queued files (cancelled).
     stop: AtomicBool,
+    /// Wait on `queued` only when over `BUDGET`.
+    queued_bytes: AtomicU64,
     queued: Mutex<u64>,
     room: Condvar,
     mark: crate::zone::Mark,
@@ -65,16 +67,58 @@ pub(crate) struct ParWriter {
 /// Returns whether the name had to change.
 /// Past the file cache when `direct` (see [`crate::direct`]).
 pub(crate) fn write_new(wanted: &Path, data: &[u8], mtime: Option<SystemTime>, mode: Option<u32>, direct: bool, mark: &crate::zone::Mark, made: &Mutex<HashSet<PathBuf>>) -> Result<bool> {
+    write_new_cached(wanted, data, mtime, mode, direct, mark, made, None)
+}
+
+fn write_new_cached(wanted: &Path, data: &[u8], mtime: Option<SystemTime>, mode: Option<u32>, direct: bool, mark: &crate::zone::Mark, made: &Mutex<HashSet<PathBuf>>, mut local_made: Option<&mut HashSet<PathBuf>>) -> Result<bool> {
     // each folder once (asking the file system again per file costs two calls through the
-    // antivirus filter)
+    // antivirus filter), checked against the worker's local set first to avoid mutex contention
     if let Some(parent) = wanted.parent() {
-        if !made.lock().unwrap().contains(parent) {
-            quarantine::create_dir_all(mark, parent).with_context(|| crate::tr::tr("Klasör oluşturulamadı: {path}").replace("{path}", &parent.display().to_string()))?;
-            made.lock().unwrap().insert(parent.to_path_buf());
+        let known = local_made.as_deref().is_some_and(|s| s.contains(parent));
+        if !known {
+            let mut g = made.lock().unwrap();
+            if !g.contains(parent) {
+                quarantine::create_dir_all(mark, parent).with_context(|| crate::tr::tr("Klasör oluşturulamadı: {path}").replace("{path}", &parent.display().to_string()))?;
+                g.insert(parent.to_path_buf());
+            }
+            drop(g);
+            if let Some(local) = local_made.as_deref_mut() {
+                local.insert(parent.to_path_buf());
+            }
         }
     }
     // the plain name first; only a clash looks for a free one
     let mut target = wanted.to_path_buf();
+    // Small files already sit in `data` as one contiguous slice (and are below `direct::IN_RECORD`):
+    // write directly without wrapping in BufWriter.
+    if data.len() <= 256 * 1024 {
+        let mut f = loop {
+            match fs::OpenOptions::new().write(true).create_new(true).open(&target) {
+                Ok(f) => break f,
+                Err(e) if crate::direct::Out::may_be_taken(&e) => {
+                    let next = unique_path(wanted, true);
+                    if next == target {
+                        return Err(e).with_context(|| crate::tr::tr("Dosya oluşturulamadı: {path}").replace("{path}", &target.display().to_string()));
+                    }
+                    target = next;
+                }
+                Err(e) => return Err(e).with_context(|| crate::tr::tr("Dosya oluşturulamadı: {path}").replace("{path}", &target.display().to_string())),
+            }
+        };
+        let mode = quarantine::file(mark, &f, mode);
+        let res = f.write_all(data).map(|()| {
+            crate::zone::put(mark, &target);
+            if let Some(t) = mtime {
+                timeconv::set_times(&f, t);
+            }
+            super::links::set_mode(&f, mode);
+        }).with_context(|| crate::tr::tr("Yazılamadı: {path}").replace("{path}", &target.display().to_string()));
+        if let Err(e) = res {
+            let _ = fs::remove_file(&target);
+            return Err(e);
+        }
+        return Ok(target != wanted);
+    }
     let mut file = loop {
         match crate::direct::Out::create_new(&target, data.len() as u64, direct, data.len().clamp(1, 1 << 20)) {
             Ok(f) => break f,
@@ -127,12 +171,12 @@ impl ParWriter {
     pub(crate) fn submit(&self, wanted: PathBuf, data: Vec<u8>, mtime: Option<SystemTime>, mode: Option<u32>) -> Result<()> {
         self.check()?;
         let n = data.len() as u64;
-        {
+        let cur = self.sh.queued_bytes.fetch_add(n, Ordering::Relaxed) + n;
+        if cur > BUDGET {
             let mut q = self.sh.queued.lock().unwrap();
-            while *q > 0 && *q + n > BUDGET && !self.sh.failed.load(Ordering::Relaxed) {
+            while self.sh.queued_bytes.load(Ordering::Relaxed) > BUDGET && !self.sh.failed.load(Ordering::Relaxed) {
                 q = self.sh.room.wait(q).unwrap();
             }
-            *q += n;
         }
         self.check()?;
         if let Some(tx) = &self.tx {
@@ -181,6 +225,7 @@ impl Drop for ParWriter {
 }
 
 fn worker(rx: &Mutex<Receiver<Job>>, sh: &Shared) {
+    let mut local_made: HashSet<PathBuf> = HashSet::new();
     loop {
         let job = match rx.lock().unwrap().recv() {
             Ok(j) => j,
@@ -188,7 +233,7 @@ fn worker(rx: &Mutex<Receiver<Job>>, sh: &Shared) {
         };
         let n = job.data.len() as u64;
         if !sh.stop.load(Ordering::Relaxed) && !sh.failed.load(Ordering::Relaxed) {
-            match write_new(&job.wanted, &job.data, job.mtime, job.mode, sh.direct, &sh.mark, &sh.made) {
+            match write_new_cached(&job.wanted, &job.data, job.mtime, job.mode, sh.direct, &sh.mark, &sh.made, Some(&mut local_made)) {
                 Ok(renamed) => {
                     sh.files.fetch_add(1, Ordering::Relaxed);
                     sh.bytes.fetch_add(n, Ordering::Relaxed);
@@ -206,8 +251,11 @@ fn worker(rx: &Mutex<Receiver<Job>>, sh: &Shared) {
             }
         }
         drop(job);
-        *sh.queued.lock().unwrap() -= n;
-        sh.room.notify_all();
+        let prev = sh.queued_bytes.fetch_sub(n, Ordering::Relaxed);
+        if prev > BUDGET || sh.failed.load(Ordering::Relaxed) {
+            let _g = sh.queued.lock().unwrap();
+            sh.room.notify_all();
+        }
     }
 }
 

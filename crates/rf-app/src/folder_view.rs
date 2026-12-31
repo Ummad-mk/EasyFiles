@@ -5597,7 +5597,7 @@ impl FolderView {
                             };
                             #[cfg(not(target_os = "linux"))]
                             let list_path = path.clone();
-                            rf_win::list_dir(&list_path, 512, &|| cancel.load(Ordering::Relaxed), &mut |b| {
+                            rf_win::list_dir(&list_path, 2048, &|| cancel.load(Ordering::Relaxed), &mut |b| {
                                 // A soft reload keeps showing the previous listing until Done.
                                 // Build its replacement once and hand it over after sorting.
                                 if soft {
