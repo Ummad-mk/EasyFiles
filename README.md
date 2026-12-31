@@ -106,10 +106,18 @@ Same-PC comparison combining the fresh EasyFiles v1.2.0 run with the earlier `ru
 | **Delete for good: 10,000 files** | **706 ms** <sub>(13× vs Win)</sub> | 1.04 s <sub>(7.8× vs Win)</sub> | 8.97 s | **EasyFiles (1.5× faster)** |
 | **Move same drive: 10,000 files** | 21.4 s <sub>(2.4× vs Win)</sub> | **6.19 s** <sub>(21× vs Win)</sub> | 50.5 s | `rustyfiles` *(regression under fix)* |
 | **Search subfolders (123,165)** | **160 ms** <sub>(768,805 items/s)</sub> | 170 ms <sub>(725,003 items/s)</sub> | — | **EasyFiles** |
+| **Idle memory (Task Manager)** | **2.7 MB** <sub>(1 proc · 0% CPU)</sub> | 17.5 MB <sub>(2 procs · 0% CPU)</sub> | — | **EasyFiles (6.5× less)** |
 
-<sub>\* File Explorer folder-open times are from the earlier same-PC run (`v1.0.0`) because File Explorer closed by itself during both the `rustyfiles` and `v1.2.0` runs. Windows engine times (`66.9 s`, `717 ms`, `130.1 s`, `4.99 s`, `8.97 s`, `50.5 s`) are from the fresh `v1.2.0` run.</sub>
+<sub>\* File Explorer folder-open times are from the earlier same-PC run (`v1.0.0`) because File Explorer closed by itself during both the `rustyfiles` and `v1.2.0` runs. Windows engine times (`66.9 s`, `717 ms`, `130.1 s`, `4.99 s`, `8.97 s`, `50.5 s`) are from the fresh `v1.2.0` run. Task Manager reports Private Working Set after idle cache release and working-set trim (5 s after closing the last window).</sub>
 
 #### Reference screenshots (v1.2.0)
+
+<table>
+  <tr>
+    <td width="50%"><b>EasyFiles v1.2.0 idle (2.7 MB · 0% CPU)</b><br><img alt="EasyFiles v1.2.0 idle memory usage in Task Manager: 2.7 MB, 0% CPU" src="docs/readme/benchmarks/v1.2.0-idle-easyfiles.png" width="100%"></td>
+    <td width="50%"><b>rustyfiles idle (17.5 MB · 0% CPU, 2 processes)</b><br><img alt="rustyfiles idle memory usage in Task Manager: 17.5 MB, 0% CPU, 2 processes" src="docs/readme/benchmarks/v1.2.0-idle-rustyfiles.png" width="100%"></td>
+  </tr>
+</table>
 
 <img alt="EasyFiles v1.2.0 opening folders details: time, CPU and memory" src="docs/readme/benchmarks/v1.2.0-details.png" width="100%">
 <img alt="EasyFiles v1.2.0 file engines vs Windows engines benchmark results" src="docs/readme/benchmarks/v1.2.0-engines.png" width="100%">
