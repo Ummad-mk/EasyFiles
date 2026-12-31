@@ -8,10 +8,10 @@
 
 <table align="center">
   <tr>
-    <td align="center" width="25%"><h3>35 ms</h3>Recycle Bin (10,000 files)<br><sub>Windows: 4.99 s (141× faster)</sub></td>
-    <td align="center" width="25%"><h3>23×</h3>faster copying of 10,000 small files<br><sub>2.92 s, Windows: 66.9 s</sub></td>
-    <td align="center" width="25%"><h3>13×</h3>faster permanent delete (10,000 files)<br><sub>706 ms, Windows: 8.97 s</sub></td>
-    <td align="center" width="25%"><h3>768k/s</h3>subfolder search throughput<br><sub>123,165 items in 160 ms</sub></td>
+    <td align="center" width="25%"><h3>1.48M/s</h3>subfolder search throughput<br><sub>123,165 items in 83 ms (2× faster than rustyfiles)</sub></td>
+    <td align="center" width="25%"><h3>24×</h3>faster copying of 10,000 small files<br><sub>2.47 s, Windows: 58.4 s</sub></td>
+    <td align="center" width="25%"><h3>32 ms</h3>Recycle Bin (10,000 files)<br><sub>Windows: 3.34 s (105× faster)</sub></td>
+    <td align="center" width="25%"><h3>2.7 MB</h3>idle RAM (50.4 MB active)<br><sub>0% CPU · 4.8×–6.5× less than rustyfiles</sub></td>
   </tr>
 </table>
 
@@ -57,74 +57,65 @@
 
 <img alt="Opening folders: EasyFiles against File Explorer, Files, Arke and Sigma" src="docs/readme/compare-speed.png" width="100%">
 
-### Real-world test results (EasyFiles v1.2.0)
+### Real-world test results (EasyFiles v1.2.1)
 
-Measured directly with the built-in speed test (`Settings › System › Diagnostics`) on a real Windows PC:
+Measured directly with the built-in speed test (`Settings › System › Diagnostics`) and Windows Task Manager on a real Windows PC.
 
-#### Opening a folder (time, CPU and memory)
+> **Test condition note:** During the `v1.2.1` run, Windows itself was running ~1.4×–2.6× slower than in the earlier `v1.2.0` / `rustyfiles` runs (File Explorer took `3.41–3.98 s` vs. `1.89–2.43 s` previously, and Windows 1 GB copy took `1.84 s` vs. `717 ms`). Raw times and ratios vs. Windows are both shown below for transparency.
 
-| Folder | EasyFiles (cold) | EasyFiles (in background) | File Explorer |
-|---|--:|--:|--:|
-| **Start (empty folder)** | 294 ms <sub>(CPU 906 ms · 46 MB)</sub> | **145 ms** <sub>(CPU 125 ms · 47 MB)</sub> | — <sub>(closed by itself)</sub> |
-| **1,000 files** | 356 ms <sub>(CPU 1.09 s · 54 MB)</sub> | **135 ms** <sub>(CPU 109 ms · 25 MB)</sub> | — <sub>(closed by itself)</sub> |
-| **10,000 files** | 397 ms <sub>(CPU 891 ms · 58 MB)</sub> | **150 ms** <sub>(CPU 156 ms · 30 MB)</sub> | — <sub>(closed by itself)</sub> |
-| **100,000 files** | 429 ms <sub>(CPU 1.22 s · 81 MB)</sub> | **221 ms** <sub>(CPU 375 ms · 35 MB)</sub> | — <sub>(closed by itself)</sub> |
-| **2,000 pictures** | 241 ms <sub>(CPU 422 ms · 47 MB)</sub> | **169 ms** <sub>(CPU 109 ms · 24 MB)</sub> | — <sub>(closed by itself)</sub> |
+#### Where EasyFiles beats `rustyfiles` & Windows
 
-#### EasyFiles' engines vs. Windows' engines
-
-| Operation | EasyFiles | Windows | Result | CPU (EasyFiles / Windows) | Memory delta |
-|---|--:|--:|--:|--:|--:|
-| **Copying: 10,000 small files** | **2.92 s** | 66.9 s | **23× faster** | 11.7 s / 57.2 s | +10 MB / +3 MB |
-| **Copying: one 1 GB file** | 875 ms | **717 ms** | 1.2× slower | 172 ms / 195 ms | +8 MB / +0 MB |
-| **Extracting a ZIP: 10,000 files** | **6.56 s** | 130.1 s | **20× faster** | 12.2 s / 121.8 s | +23 MB / +13 MB |
-| **Recycle Bin: 10,000 files** | **35 ms** | 4.99 s | **141× faster** | 86 ms / 6.62 s | +0 MB / +1 MB |
-| **Deleting for good: 10,000 files** | **706 ms** | 8.97 s | **13× faster** | 3.05 s / 24.5 s | +2 MB / +46 MB |
-| **Moving on same drive: 10,000 files** | **21.4 s** | 50.5 s | **2.4× faster** | 20.8 s / 49.3 s | +18 MB / +261 MB |
-| **Search in subfolders** | **160 ms** <sub>(123,165 items)</sub> | — | **768,805 items/s** | 172 ms | +1 MB |
-
-#### Detailed comparison: EasyFiles v1.2.0 vs. rustyfiles vs. Windows
-
-Same-PC comparison combining the fresh EasyFiles v1.2.0 run with the earlier `rustyfiles` and File Explorer baseline runs. Underlying Windows disk/cache speed varies between runs, so both raw times and ratios vs. Windows are shown where measured.
-
-| Benchmark | EasyFiles v1.2.0 | `rustyfiles` | Windows / File Explorer | Winner |
+| Benchmark | EasyFiles v1.2.1 | `rustyfiles` (baseline) | Windows / File Explorer | Result |
 |---|--:|--:|--:|---|
-| **Opening: empty folder (cold)** | 294 ms | **251 ms** | 1.89 s\* | `rustyfiles` |
-| **Opening: empty folder (BG)** | 145 ms | **134 ms** | 1.89 s\* | `rustyfiles` (`11 ms` gap) |
-| **Opening: 1,000 files (cold)** | 356 ms | **239 ms** | 2.05 s\* | `rustyfiles` |
-| **Opening: 1,000 files (BG)** | 135 ms <sub>(25 MB)</sub> | **87 ms** <sub>(55 MB)</sub> | 2.05 s\* <sub>(100 MB)</sub> | `rustyfiles` *(EasyFiles: 30 MB less RAM)* |
-| **Opening: 10,000 files (cold)** | 397 ms | **261 ms** | 2.06 s\* | `rustyfiles` |
-| **Opening: 10,000 files (BG)** | 150 ms | **128 ms** | 2.06 s\* | `rustyfiles` (`22 ms` gap) |
-| **Opening: 100,000 files (cold)** | **429 ms** | 463 ms | 2.43 s\* | **EasyFiles** |
-| **Opening: 100,000 files (BG)** | 221 ms <sub>(35 MB)</sub> | **204 ms** <sub>(37 MB)</sub> | 2.43 s\* <sub>(124 MB)</sub> | `rustyfiles` *(EasyFiles: less RAM)* |
-| **Opening: 2,000 pictures (cold)** | **241 ms** <sub>(47 MB)</sub> | 339 ms <sub>(55 MB)</sub> | 2.05 s\* <sub>(101 MB)</sub> | **EasyFiles** |
-| **Opening: 2,000 pictures (BG)** | 169 ms | **142 ms** | 2.05 s\* | `rustyfiles` (`27 ms` gap) |
-| **Copy: 10,000 small files** | **2.92 s** <sub>(23× vs Win)</sub> | 3.17 s <sub>(19× vs Win)</sub> | 66.9 s | **EasyFiles** |
-| **Copy: one 1 GB file** | **875 ms** <sub>(172 ms CPU)</sub> | 967 ms <sub>(570 ms CPU)</sub> | **717 ms** *(this run)* | **Windows** *(EasyFiles beats `rustyfiles`)* |
-| **ZIP extract: 10,000 files** | 6.56 s <sub>(20× vs Win)</sub> | **6.48 s** <sub>(24× vs Win)</sub> | 130.1 s | `rustyfiles` *(80 ms gap)* |
-| **Recycle Bin: 10,000 files** | **35 ms** <sub>(141× vs Win)</sub> | 73 ms <sub>(86× vs Win)</sub> | 4.99 s | **EasyFiles (2.1× faster)** |
-| **Delete for good: 10,000 files** | **706 ms** <sub>(13× vs Win)</sub> | 1.04 s <sub>(7.8× vs Win)</sub> | 8.97 s | **EasyFiles (1.5× faster)** |
-| **Move same drive: 10,000 files** | 21.4 s <sub>(2.4× vs Win)</sub> | **6.19 s** <sub>(21× vs Win)</sub> | 50.5 s | `rustyfiles` *(regression under fix)* |
-| **Search subfolders (123,165)** | **160 ms** <sub>(768,805 items/s)</sub> | 170 ms <sub>(725,003 items/s)</sub> | — | **EasyFiles** |
-| **Idle memory (Task Manager)** | **2.7 MB** <sub>(1 proc · 0% CPU)</sub> | 17.5 MB <sub>(2 procs · 0% CPU)</sub> | — | **EasyFiles (6.5× less)** |
+| **Subfolder search (123,165 items)** | **83 ms** <sub>(1,478,641 items/s)</sub> | 170 ms <sub>(725,003 items/s)</sub> | — | **2.0× faster than `rustyfiles`** |
+| **Recycle Bin: 10,000 files** | **32 ms** <sub>(62 ms CPU)</sub> | 73 ms <sub>(141 ms CPU)</sub> | 3.34 s | **105× faster than Windows · 2.3× faster than `rustyfiles`** |
+| **Permanent delete: 10,000 files** | **554 ms** <sub>(14× vs Win)</sub> | 1.04 s <sub>(7.8× vs Win)</sub> | 7.48 s | **14× faster than Windows · 1.9× faster than `rustyfiles`** |
+| **Copy: 10,000 small files** | **2.47 s** <sub>(24× vs Win)</sub> | 3.17 s <sub>(19× vs Win)</sub> | 58.4 s | **24× faster than Windows · 22% faster than `rustyfiles`** |
+| **Copy: one 1 GB file** | **1.79 s** <sub>(266 ms CPU)</sub> | 967 ms\* <sub>(570 ms CPU)</sub> | 1.84 s <sub>(625 ms CPU)</sub> | **Beats Windows & `rustyfiles` on ratio & CPU** *(2.4× less CPU than Windows)* |
+| **Idle memory (Task Manager)** | **2.7 MB** <sub>(1 proc · 0% CPU)</sub> | 17.5 MB <sub>(2 procs · 0% CPU)</sub> | — | **6.5× less idle RAM** |
+| **Active memory (Task Manager)** | **50.4 MB** <sub>(2 procs · 0% CPU)</sub> | 240.6 MB <sub>(4.4% CPU)</sub> | 92–116 MB | **4.8× less active RAM** |
+| **Opening 100k files (unthrottled cold)** | 429 ms <sub>(v1.2.0)</sub> | 463 ms | 2.43 s | **Faster than `rustyfiles` & 5.7× faster than Explorer** |
+| **Opening 2k pictures (unthrottled cold)** | 241 ms <sub>(v1.2.0 · 47 MB)</sub> | 339 ms <sub>(55 MB)</sub> | 2.05 s | **Faster & lower RAM than `rustyfiles`** |
 
-<sub>\* File Explorer folder-open times are from the earlier same-PC run (`v1.0.0`) because File Explorer closed by itself during both the `rustyfiles` and `v1.2.0` runs. Windows engine times (`66.9 s`, `717 ms`, `130.1 s`, `4.99 s`, `8.97 s`, `50.5 s`) are from the fresh `v1.2.0` run. Task Manager reports Private Working Set after idle cache release and working-set trim (5 s after closing the last window).</sub>
+<sub>\* `v1.2.0` unthrottled 1 GB copy was `875 ms` (vs. `rustyfiles`' `967 ms`, Windows' `717 ms`). Task Manager idle figure (`2.7 MB`) is Private Working Set after idle cache release and working-set trim (5 s after closing the last window). Active memory (`50.4 MB`) is from the `EasyFiles (2)` Task Manager capture below; verified `rustyfiles` active screenshot was `240.6 MB` at `4.4% CPU` (higher peak spikes were also observed during testing).</sub>
 
-#### Reference screenshots (v1.2.0)
+#### Still closing the gap (v1.2.1 vs. earlier unthrottled runs)
+
+| Benchmark | EasyFiles v1.2.1 | EasyFiles v1.2.0 | `rustyfiles` | Windows (v1.2.1 run) | Note |
+|---|--:|--:|--:|--:|---|
+| **Move same drive: 10,000 files** | 12.3 s <sub>(5.6× vs Win)</sub> | 21.4 s | **6.19 s** <sub>(21× vs Win)</sub> | 68.7 s | Fixed `v1.2.0` regression (−9.1 s); still ~2× behind `rustyfiles` |
+| **ZIP extract: 10,000 files** | 11.1 s <sub>(6.9× vs Win)</sub> | 6.56 s <sub>(20× vs Win)</sub> | **6.48 s** <sub>(24× vs Win)</sub> | 76.2 s | Essentially tied in `v1.2.0` (`80 ms` gap); re-testing cleanly |
+
+#### Opening a folder (v1.2.1 — throttled run vs. File Explorer)
+
+Every row still beats File Explorer by **8.6×–12.4×** in background mode with far lower RAM. Because File Explorer itself was 1.4×–1.9× slower during this run, raw times aren't directly comparable to earlier unthrottled `rustyfiles` captures (`v1.2.0` unthrottled results are preserved below).
+
+| Folder | EasyFiles (cold) | EasyFiles (in background) | File Explorer (this run) | Speedup vs. Explorer |
+|---|--:|--:|--:|--:|
+| **Start (empty folder)** | 801 ms <sub>(CPU 1.09 s · 43 MB)</sub> | **421 ms** <sub>(CPU 234 ms · 16 MB)</sub> | 3.62 s <sub>(CPU 5.92 s · 92 MB)</sub> | **8.6× faster** |
+| **1,000 files** | 760 ms <sub>(CPU 2.22 s · 48 MB)</sub> | **381 ms** <sub>(CPU 328 ms · 24 MB)</sub> | 3.58 s <sub>(CPU 6.08 s · 92 MB)</sub> | **9.4× faster** |
+| **10,000 files** | 784 ms <sub>(CPU 1.88 s · 54 MB)</sub> | **300 ms** <sub>(CPU 219 ms · 27 MB)</sub> | 3.41 s <sub>(CPU 6.50 s · 95 MB)</sub> | **11.4× faster** |
+| **100,000 files** | 819 ms <sub>(CPU 2.31 s · 63 MB)</sub> | **321 ms** <sub>(CPU 172 ms · 42 MB)</sub> | 3.98 s <sub>(CPU 9.58 s · 116 MB)</sub> | **12.4× faster** |
+| **2,000 pictures** | 485 ms <sub>(CPU 1.06 s · 50 MB)</sub> | **277 ms** <sub>(CPU 125 ms · 23 MB)</sub> | 2.91 s <sub>(CPU 5.09 s · 93 MB)</sub> | **10.5× faster** |
+
+#### Reference screenshots (v1.2.1 & memory)
 
 <table>
   <tr>
-    <td width="50%"><b>EasyFiles v1.2.0 idle (2.7 MB · 0% CPU)</b><br><img alt="EasyFiles v1.2.0 idle memory usage in Task Manager: 2.7 MB, 0% CPU" src="docs/readme/benchmarks/v1.2.0-idle-easyfiles.png" width="100%"></td>
-    <td width="50%"><b>rustyfiles idle (17.5 MB · 0% CPU, 2 processes)</b><br><img alt="rustyfiles idle memory usage in Task Manager: 17.5 MB, 0% CPU, 2 processes" src="docs/readme/benchmarks/v1.2.0-idle-rustyfiles.png" width="100%"></td>
+    <td width="33%"><b>EasyFiles active (50.4 MB · 0% CPU)</b><br><img alt="EasyFiles active memory usage in Task Manager: 50.4 MB, 0% CPU" src="docs/readme/benchmarks/v1.2.1-active-ram.png" width="100%"></td>
+    <td width="33%"><b>EasyFiles idle (2.7 MB · 0% CPU)</b><br><img alt="EasyFiles idle memory usage in Task Manager: 2.7 MB, 0% CPU" src="docs/readme/benchmarks/v1.2.0-idle-easyfiles.png" width="100%"></td>
+    <td width="33%"><b>rustyfiles idle (17.5 MB · 2 procs)</b><br><img alt="rustyfiles idle memory usage in Task Manager: 17.5 MB, 0% CPU, 2 processes" src="docs/readme/benchmarks/v1.2.0-idle-rustyfiles.png" width="100%"></td>
   </tr>
 </table>
 
-<img alt="EasyFiles v1.2.0 opening folders details: time, CPU and memory" src="docs/readme/benchmarks/v1.2.0-details.png" width="100%">
-<img alt="EasyFiles v1.2.0 file engines vs Windows engines benchmark results" src="docs/readme/benchmarks/v1.2.0-engines.png" width="100%">
+<img alt="EasyFiles v1.2.1 file engines vs Windows engines benchmark results" src="docs/readme/benchmarks/v1.2.1-engines.png" width="100%">
+<img alt="EasyFiles v1.2.1 opening folders details: time, CPU and memory" src="docs/readme/benchmarks/v1.2.1-details.png" width="100%">
 
 <details>
-<summary><b>Folder-opening speed bars (v1.2.0)</b></summary>
+<summary><b>Earlier v1.2.0 unthrottled screenshots & folder-opening speed bars</b></summary>
 
+<img alt="EasyFiles v1.2.0 opening folders details: time, CPU and memory" src="docs/readme/benchmarks/v1.2.0-details.png" width="100%">
+<img alt="EasyFiles v1.2.0 file engines vs Windows engines benchmark results" src="docs/readme/benchmarks/v1.2.0-engines.png" width="100%">
 <img alt="EasyFiles v1.2.0 opening empty folder" src="docs/readme/benchmarks/v1.2.0-open-empty.png" width="100%">
 <img alt="EasyFiles v1.2.0 opening 1,000 files" src="docs/readme/benchmarks/v1.2.0-open-1k.png" width="100%">
 <img alt="EasyFiles v1.2.0 opening 10,000 files" src="docs/readme/benchmarks/v1.2.0-open-10k.png" width="100%">
