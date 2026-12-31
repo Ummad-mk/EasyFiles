@@ -26,11 +26,29 @@ const TEXT_LIMIT: usize = 48 * 1024;
 const TEXT_LINE_LIMIT: usize = 1000;
 const PREVIEW_PX: u32 = 384;
 
+const PREVIEW_PRESSURE_PWS_BYTES: u64 = 100 << 20;
+
+fn preview_high_pressure() -> bool {
+    #[cfg(windows)]
+    {
+        rf_win::memory::private_working_set_bytes().is_some_and(|b| b >= PREVIEW_PRESSURE_PWS_BYTES)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// The picture size the pane asks for, for a pane `device_px` wide: the next of a few steps up (so a resize by a few pixels asks for
-/// no new picture), never under [`PREVIEW_PX`] and never over 2048.
-fn pane_picture_px(device_px: f32) -> u32 {
+/// no new picture), never under [`PREVIEW_PX`] and never over `max_px`.
+fn pane_picture_px_capped(device_px: f32, max_px: u32) -> u32 {
     const STEPS: [u32; 5] = [PREVIEW_PX, 640, 960, 1440, 2048];
-    STEPS.into_iter().find(|&s| s as f32 >= device_px).unwrap_or(2048)
+    STEPS.into_iter().filter(|&s| s <= max_px).find(|&s| s as f32 >= device_px).unwrap_or(max_px.max(PREVIEW_PX))
+}
+
+fn pane_picture_px(device_px: f32) -> u32 {
+    let cap = if preview_high_pressure() { 1440 } else { 2048 };
+    pane_picture_px_capped(device_px, cap)
 }
 
 #[cfg(test)]
@@ -39,11 +57,12 @@ mod pane_picture_tests {
 
     #[test]
     fn the_picture_is_as_wide_as_the_pane_in_steps() {
-        assert_eq!(pane_picture_px(300.), PREVIEW_PX);
-        assert_eq!(pane_picture_px(384.), PREVIEW_PX);
-        assert_eq!(pane_picture_px(400. * 1.5), 640, "a 400 px pane at 150 %");
-        assert_eq!(pane_picture_px(700.), 960);
-        assert_eq!(pane_picture_px(5000.), 2048);
+        assert_eq!(pane_picture_px_capped(300., 2048), PREVIEW_PX);
+        assert_eq!(pane_picture_px_capped(384., 2048), PREVIEW_PX);
+        assert_eq!(pane_picture_px_capped(400. * 1.5, 2048), 640, "a 400 px pane at 150 %");
+        assert_eq!(pane_picture_px_capped(700., 2048), 960);
+        assert_eq!(pane_picture_px_capped(5000., 2048), 2048);
+        assert_eq!(pane_picture_px_capped(5000., 1440), 1440, "caps at 1440 px under memory pressure");
     }
 }
 
@@ -1006,7 +1025,7 @@ impl Preview {
                 // Only warm one adjacent JPEG after the selected photo has settled.
                 // A selection change drops the timer before it submits more work.
                 #[cfg(windows)]
-                if want <= 1024 && copy_dir.is_none() && let Some(next) = self.adjacent.take() {
+                if want <= 1024 && !preview_high_pressure() && copy_dir.is_none() && let Some(next) = self.adjacent.take() {
                     self.power_watch.get_or_insert_with(rf_win::sysstatus::power::watch_energy_saver);
                     let directory = dir.to_path_buf();
                     self.warm = Some(cx.spawn(async move |this, cx| {

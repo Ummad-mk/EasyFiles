@@ -659,6 +659,19 @@ const DIRECT_COPY_MIN: u64 = 64 << 20;
 const DIRECT_BUF: usize = 4 << 20;
 const DIRECT_SLOTS: usize = 4;
 const DIRECT_ALIGN: usize = 4096;
+/// Limit concurrent 4x4 MB direct-copy rings so parallel large copies don't stack N*16 MB.
+static DIRECT_INFLIGHT: AtomicUsize = AtomicUsize::new(0);
+struct DirectSlot;
+impl DirectSlot {
+    fn acquire() -> Option<Self> {
+        DIRECT_INFLIGHT.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).ok().map(|_| Self)
+    }
+}
+impl Drop for DirectSlot {
+    fn drop(&mut self) {
+        DIRECT_INFLIGHT.store(0, Ordering::Release);
+    }
+}
 
 /// Returns true when `src` has only the default unnamed data stream (`::$DATA`).
 /// Any file with alternate data streams (such as `Zone.Identifier`) falls back to `CopyFile2`.
@@ -885,8 +898,10 @@ fn copy_file(src: &Path, dst: &Path, size: u64, run: &Run, restart: bool) -> win
         && !restartable
         && [src, dst].iter().all(|p| crate::drives::seek_penalty(p) == Some(false));
     if both_ssd {
-        if let Some(r) = try_copy_file_direct(src, dst, size, run) {
-            return r;
+        if let Some(_slot) = DirectSlot::acquire() {
+            if let Some(r) = try_copy_file_direct(src, dst, size, run) {
+                return r;
+            }
         }
     }
     // (let go when this returns: a move deletes the source after it). Only a file big enough to take a while is held: the second

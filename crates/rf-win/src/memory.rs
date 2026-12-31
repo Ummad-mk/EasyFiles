@@ -1,14 +1,19 @@
 //! The process's own memory.
 
+/// Coalesces free blocks on the process heap without evicting active window working-set pages.
+pub fn compact_heap() {
+    use windows::Win32::System::Memory::{GetProcessHeap, HEAP_FLAGS, HeapCompact};
+    if let Ok(heap) = unsafe { GetProcessHeap() } {
+        let _ = unsafe { HeapCompact(heap, HEAP_FLAGS(0)) };
+    }
+}
+
 /// Gives the pages of this process that are not in use right now back to Windows (they come back from the standby list when touched
 /// again). For a helper that waits idle between jobs, such as DirectLook between previews: Task Manager showed it holding what the
 /// last preview used (issue 440).
 pub fn trim_working_set() {
-    use windows::Win32::System::Memory::{GetProcessHeap, HeapCompact};
     use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
-    if let Ok(heap) = unsafe { GetProcessHeap() } {
-        let _ = unsafe { HeapCompact(heap, windows::Win32::System::Memory::HEAP_FLAGS(0)) };
-    }
+    compact_heap();
     // (both sizes usize::MAX: "remove as many pages as possible", as documented)
     let _ = unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
 }

@@ -44,7 +44,7 @@
 use std::collections::HashSet;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -460,7 +460,35 @@ fn spawn_helper() -> io::Result<Conn> {
 
 fn pool() -> &'static Pool {
     static P: OnceLock<Pool> = OnceLock::new();
-    P.get_or_init(|| Pool::new(Box::new(spawn_helper), helpers(), LIMIT, RECYCLE_AFTER))
+    P.get_or_init(|| {
+        MAIN_POOL_INIT.store(true, Ordering::Relaxed);
+        Pool::new(Box::new(spawn_helper), helpers(), LIMIT, RECYCLE_AFTER)
+    })
+}
+
+static FRAME_POOL: OnceLock<Pool> = OnceLock::new();
+static MAIN_POOL_INIT: AtomicBool = AtomicBool::new(false);
+
+/// Closes any currently idle video-thumbnail helper processes to reclaim decoder memory under pressure.
+pub(crate) fn drop_idle_helpers() {
+    if MAIN_POOL_INIT.load(Ordering::Relaxed)
+        && let Ok(mut free) = pool().free.lock()
+    {
+        for slot in free.iter_mut() {
+            if let Some(conn) = slot.take() {
+                conn.end();
+            }
+        }
+    }
+    if let Some(p) = FRAME_POOL.get()
+        && let Ok(mut free) = p.free.lock()
+    {
+        for slot in free.iter_mut() {
+            if let Some(conn) = slot.take() {
+                conn.end();
+            }
+        }
+    }
 }
 
 /// The picture at `place` (0 the start, 1 the end) of a video, its long side at most `size`, for a tile the pointer slides over
@@ -469,11 +497,10 @@ fn pool() -> &'static Pool {
 /// It has a helper of its own: behind the thumbnails of a folder just opened, the pictures would come long after the pointer. The two
 /// never decode at once for longer than one small seek, which is not what made the PC stutter (`PERMITS`).
 pub fn frame(path: &Path, size: u32, place: f32) -> Option<Bgra> {
-    static P: OnceLock<Pool> = OnceLock::new();
     if !is_video_file(path) {
         return None;
     }
-    P.get_or_init(|| Pool::new(Box::new(spawn_helper), 1, LIMIT, RECYCLE_AFTER)).ask(path, size, Some(place.clamp(0.0, 1.0)))
+    FRAME_POOL.get_or_init(|| Pool::new(Box::new(spawn_helper), 1, LIMIT, RECYCLE_AFTER)).ask(path, size, Some(place.clamp(0.0, 1.0)))
 }
 
 /// How many helpers: `PERMITS`, or `EASYFILES_VIDEO_HELPERS` (1 to 4) for measuring the choice (see `notes/tools`).

@@ -26,8 +26,8 @@ pub(crate) fn threads() -> usize {
     std::thread::available_parallelism().map_or(8, |n| n.get() * 2).clamp(4, 32)
 }
 
-/// Bytes waiting in the queue at most.
-const BUDGET: u64 = 64 << 20;
+/// Bytes waiting in the queue at most (capped at 16 MB so archives of 1-4 MB files don't spike RAM).
+const BUDGET: u64 = 16 << 20;
 
 struct Job {
     wanted: PathBuf,
@@ -156,7 +156,7 @@ impl ParWriter {
     pub(crate) fn new(threads: usize, direct: bool) -> Self {
         // (made on the thread that extracts: the mark is that extraction's)
         let sh = Arc::new(Shared { mark: crate::MARK.with(|m| m.borrow().clone()), direct, ..Default::default() });
-        let (tx, rx) = sync_channel::<Job>(1024);
+        let (tx, rx) = sync_channel::<Job>(256);
         let rx = Arc::new(Mutex::new(rx));
         let threads = (0..threads.max(1))
             .map(|i| {

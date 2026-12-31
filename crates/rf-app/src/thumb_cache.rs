@@ -73,25 +73,102 @@ pub fn register(cache: WeakEntity<ImageCache>, stats: Arc<CacheStats>, cx: &mut 
     r.caches.push((cache, stats));
 }
 
+const PRESSURE_MID_BYTES: u64 = 80 << 20;
+const PRESSURE_HIGH_BYTES: u64 = 110 << 20;
+const PRESSURE_CRITICAL_BYTES: u64 = 140 << 20;
+const MIN_CACHE_BYTES: usize = 4 << 20;
+const MID_CACHE_BYTES: usize = 16 << 20;
+const HIGH_CACHE_BYTES: usize = 8 << 20;
+
+/// Pure budget calculation: clamps the user's thumbnail budget by lightweight mode, live private
+/// working set pressure, and number of live per-window caches so N windows don't multiply RAM.
+fn budget_for_pressure(base_bytes: usize, lightweight: bool, pws_bytes: Option<u64>, live_caches: usize) -> usize {
+    let mut bytes = base_bytes;
+    if lightweight {
+        bytes = bytes.min(MID_CACHE_BYTES);
+    }
+    if let Some(pws) = pws_bytes {
+        if pws >= PRESSURE_HIGH_BYTES {
+            bytes = bytes.min(HIGH_CACHE_BYTES);
+        } else if pws >= PRESSURE_MID_BYTES {
+            bytes = bytes.min(MID_CACHE_BYTES);
+        }
+    }
+    if live_caches > 1 {
+        let shared = (bytes / live_caches).max(MIN_CACHE_BYTES);
+        bytes = bytes.min(shared);
+    }
+    bytes
+}
+
+fn live_cache_count(cx: &App) -> usize {
+    cx.try_global::<Registry>()
+        .map_or(1, |r| r.caches.iter().filter(|(w, _)| w.upgrade().is_some()).count().max(1))
+}
+
 /// The byte budget a cache works with (the default when there is no setting yet, e.g. in a process
-/// that has no settings global). Tightens to 16 MB in lightweight mode or when process private
-/// working set is already above 60 MB to keep active RAM within the 80 MB target.
+/// that has no settings global). Reacts to lightweight mode, live process private working set, and
+/// the number of live caches.
 pub fn budget(cx: &App) -> usize {
     let (setting, lightweight) = match cx.try_global::<Settings>() {
         Some(s) => (s.thumb_cache_mb, s.lightweight_mode),
         None => (None, false),
     };
-    let mut bytes = thumbcache::budget_bytes(setting);
-    if lightweight {
-        bytes = bytes.min(16 << 20);
-    }
+    let base = thumbcache::budget_bytes(setting);
     #[cfg(windows)]
-    if bytes > (16 << 20)
-        && rf_win::memory::private_working_set_bytes().is_some_and(|b| b >= 60 << 20)
-    {
-        bytes = 16 << 20;
+    let pws = rf_win::memory::private_working_set_bytes();
+    #[cfg(not(windows))]
+    let pws = None;
+    budget_for_pressure(base, lightweight, pws, live_cache_count(cx))
+}
+
+/// Re-evaluates every live `ImageCache` budget against current private working set and drops
+/// auxiliary caches/helpers when RAM crosses pressure thresholds.
+pub fn apply_pressure(cx: &mut App) {
+    #[cfg(windows)]
+    let pws = rf_win::memory::private_working_set_bytes();
+    #[cfg(not(windows))]
+    let pws = None;
+    let target = budget(cx);
+    let live: Vec<Entity<ImageCache>> = match cx.try_global::<Registry>() {
+        Some(r) => r.caches.iter().filter_map(|(w, _)| w.upgrade()).collect(),
+        None => Vec::new(),
+    };
+    for c in live {
+        c.update(cx, |c, cx| c.apply_budget(target, cx));
     }
-    bytes
+    if let Some(bytes) = pws {
+        if bytes >= PRESSURE_HIGH_BYTES {
+            crate::image_cache::drop_all_idle_caches();
+            #[cfg(windows)]
+            rf_win::indexer::note_memory_pressure();
+            #[cfg(windows)]
+            crate::video_thumb::drop_idle_helpers();
+        }
+        #[cfg(windows)]
+        if bytes >= PRESSURE_CRITICAL_BYTES {
+            rf_win::memory::compact_heap();
+        }
+    }
+}
+
+/// Starts a lightweight 5 s watchdog that trims caches only while a main window is open.
+pub fn start_pressure_watch(cx: &mut App) {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+            let _ = cx.update(|cx| {
+                if crate::workspace::any_main_window(cx) || crate::quick_search::window_open(cx) {
+                    apply_pressure(cx);
+                }
+            });
+        }
+    })
+    .detach();
 }
 
 /// (bytes charged, pictures tracked, caches alive) over every cache.
@@ -211,6 +288,17 @@ pub fn cards(p: &Palette, s: &Settings, cx: &App) -> Vec<AnyElement> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pressure_budget_clamps_and_divides_across_windows() {
+        let mib = |n: usize| n << 20;
+        assert_eq!(budget_for_pressure(mib(32), false, Some((50 << 20) as u64), 1), mib(32));
+        assert_eq!(budget_for_pressure(mib(32), true, Some((50 << 20) as u64), 1), mib(16));
+        assert_eq!(budget_for_pressure(mib(32), false, Some((85 << 20) as u64), 1), mib(16));
+        assert_eq!(budget_for_pressure(mib(32), false, Some((120 << 20) as u64), 1), mib(8));
+        assert_eq!(budget_for_pressure(mib(32), false, Some((120 << 20) as u64), 2), mib(4));
+        assert_eq!(budget_for_pressure(mib(32), false, Some((120 << 20) as u64), 4), mib(4));
+    }
+
     /// The cache is memory only, and the clear must stay that way: none of the code that makes,
     /// measures or empties it may delete, create or open a file, or name Windows' thumbnail cache.
     #[test]

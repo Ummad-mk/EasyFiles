@@ -214,28 +214,49 @@ pub fn follow_default_apps(cx: &mut App) {
 /// for the first frame of the next one. Each window keeps a cache of its own, so a new window drew its rows with our placeholder
 /// icons and swapped in Windows' a moment later: the window kept changing for ~30 ms after the list was there (a start handed to the
 /// running app: 95 ms against an empty folder's 55, where Arke took 82; the speed test of 2026-12-08). These are few and small.
-static SHARED_ICONS: Mutex<Option<HashMap<u64, Arc<RenderImage>>>> = Mutex::new(None);
-const SHARED_ICONS_LIMIT: usize = 4096;
+/// Generic pictures (file-type, folder, shell-item icons) shared across windows for instant first frames.
+/// Bounded by BOTH byte size and entry count so DPI-scaled or unique icons cannot grow unboundedly.
+struct SharedIcons {
+    map: HashMap<u64, (Arc<RenderImage>, usize)>,
+    order: std::collections::VecDeque<u64>,
+    bytes: usize,
+}
+static SHARED_ICONS: Mutex<Option<SharedIcons>> = Mutex::new(None);
+const SHARED_ICONS_LIMIT: usize = 2048;
+const SHARED_ICONS_BYTES: usize = 4 << 20;
 
 fn shared_icon(key: u64) -> Option<Arc<RenderImage>> {
-    SHARED_ICONS.lock().ok()?.as_ref()?.get(&key).cloned()
+    SHARED_ICONS.lock().ok()?.as_ref()?.map.get(&key).map(|(img, _)| img.clone())
 }
 
 fn forget_shared_icon(key: u64) {
     if let Ok(mut g) = SHARED_ICONS.lock()
-        && let Some(map) = g.as_mut()
+        && let Some(cache) = g.as_mut()
+        && let Some((_, old)) = cache.map.remove(&key)
     {
-        map.remove(&key);
+        cache.bytes -= old.min(cache.bytes);
+        cache.order.retain(|k| *k != key);
     }
 }
 
-fn share_icon(key: u64, img: &Arc<RenderImage>) {
+fn share_icon(key: u64, img: &Arc<RenderImage>, bytes: usize) {
+    if bytes > SHARED_ICONS_BYTES / 4 {
+        return;
+    }
     if let Ok(mut g) = SHARED_ICONS.lock() {
-        let map = g.get_or_insert_with(HashMap::new);
-        if map.len() >= SHARED_ICONS_LIMIT {
-            map.clear();
+        let cache = g.get_or_insert_with(|| SharedIcons { map: HashMap::new(), order: std::collections::VecDeque::new(), bytes: 0 });
+        if let Some((_, old)) = cache.map.insert(key, (img.clone(), bytes)) {
+            cache.bytes -= old.min(cache.bytes);
+            cache.order.retain(|k| *k != key);
         }
-        map.insert(key, img.clone());
+        cache.order.push_back(key);
+        cache.bytes += bytes;
+        while cache.bytes > SHARED_ICONS_BYTES || cache.map.len() > SHARED_ICONS_LIMIT {
+            let Some(k) = cache.order.pop_front() else { break };
+            if let Some((_, b)) = cache.map.remove(&k) {
+                cache.bytes -= b.min(cache.bytes);
+            }
+        }
     }
 }
 
@@ -265,8 +286,8 @@ pub(crate) fn drop_shared_thumbs() {
     drop(old);
 }
 
-/// Drops large process-wide caches when entering idle background mode while keeping the tiny
-/// generic file-type icon table (`SHARED_ICONS`) so warm reopens paint real icons on the first frame.
+/// Drops large process-wide caches when entering idle background mode or under memory pressure,
+/// while keeping the compact generic file-type icon table (`SHARED_ICONS`, <= 4 MB).
 pub(crate) fn drop_all_idle_caches() {
     drop_shared_thumbs();
     if let Some(m) = FOLDER_CHECK_DONE.get()
@@ -281,9 +302,17 @@ pub(crate) fn drop_all_idle_caches() {
         g.clear();
         g.shrink_to_fit();
     }
+    if let Some(m) = TS_CHECK_DONE.get()
+        && let Ok(mut g) = m.lock()
+    {
+        g.clear();
+        g.shrink_to_fit();
+    }
 }
 
-const SHARED_THUMBS_BYTES: usize = 16 << 20;
+const SHARED_THUMBS_BYTES: usize = 8 << 20;
+#[cfg(windows)]
+const SHARED_THUMBS_SKIP_PWS_BYTES: u64 = 90 << 20;
 
 fn shared_thumb(key: u64) -> Option<(Arc<RenderImage>, usize, Option<PictureSource>)> {
     SHARED_THUMBS.lock().ok()?.as_ref()?.map.get(&key).cloned()
@@ -291,6 +320,10 @@ fn shared_thumb(key: u64) -> Option<(Arc<RenderImage>, usize, Option<PictureSour
 
 fn share_thumb(key: u64, img: &Arc<RenderImage>, bytes: usize, source: Option<PictureSource>) {
     if bytes > SHARED_THUMBS_BYTES / 8 {
+        return;
+    }
+    #[cfg(windows)]
+    if rf_win::memory::private_working_set_bytes().is_some_and(|b| b >= SHARED_THUMBS_SKIP_PWS_BYTES) {
         return;
     }
     let Ok(mut g) = SHARED_THUMBS.lock() else { return };
@@ -481,7 +514,7 @@ impl ImageCache {
                                         share_thumb(r.key, &img, bytes, r.source);
                                     } else {
                                         // a generic picture: the next window starts with it (`SHARED_ICONS`)
-                                        share_icon(r.key, &img);
+                                        share_icon(r.key, &img, bytes);
                                     }
                                     Slot::Ready(img, r.source)
                                 }
@@ -653,6 +686,16 @@ impl ImageCache {
             }
         }
         made
+    }
+
+    /// Applies a new byte budget immediately (used by settings changes and live memory pressure).
+    pub(crate) fn apply_budget(&mut self, budget: usize, cx: &mut Context<Self>) {
+        if budget != self.budget {
+            self.budget = budget;
+            self.evict_over_budget();
+            self.release_evicted(cx);
+            cx.notify();
+        }
     }
 
     /// Drops least recently used thumbnails until under budget (cheap check; the sort only

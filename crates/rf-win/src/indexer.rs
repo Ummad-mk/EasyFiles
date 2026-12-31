@@ -698,8 +698,10 @@ fn follow(slot: Arc<Slot>, cancel: &Arc<AtomicBool>) {
 const SEARCH_WAIT: Duration = Duration::from_secs(2);
 
 /// How long an index stays in memory after the last search.
-const SLEEP_AFTER: Duration = Duration::from_secs(5 * 60);
+const SLEEP_AFTER: Duration = Duration::from_secs(90);
 const LIGHTWEIGHT_SLEEP_AFTER: Duration = Duration::from_secs(30);
+/// Release journal-backed indexes sooner once private working set reaches this mark.
+const PRESSURE_PWS_BYTES: u64 = 110 << 20;
 
 static APP_IDLE: AtomicBool = AtomicBool::new(false);
 
@@ -707,6 +709,16 @@ static APP_IDLE: AtomicBool = AtomicBool::new(false);
 /// journal-backed indexes release their memory sooner.
 pub fn set_app_idle(idle: bool) {
     APP_IDLE.store(idle, Ordering::Relaxed);
+}
+
+/// Wakes journal-follower threads so an index that crossed the idle limit under memory pressure
+/// is released right away instead of waiting for its next poll tick.
+pub fn note_memory_pressure() {
+    BELL.notify_all();
+}
+
+fn high_memory_pressure() -> bool {
+    crate::memory::private_working_set_bytes().is_some_and(|b| b >= PRESSURE_PWS_BYTES)
 }
 
 fn sleep_delay(normal: Duration, lightweight: bool) -> Duration {
@@ -1054,7 +1066,7 @@ fn follow_journal_with(slot: &Slot, cancel: &AtomicBool, sleep_after: Duration) 
                 unreadable = 0;
             }
         }
-        let idle_limit = sleep_delay(sleep_after, LIGHTWEIGHT.load(Ordering::Relaxed) || APP_IDLE.load(Ordering::Relaxed));
+        let idle_limit = sleep_delay(sleep_after, LIGHTWEIGHT.load(Ordering::Relaxed) || APP_IDLE.load(Ordering::Relaxed) || high_memory_pressure());
         if current && unused_for(idle_limit) && Instant::now() >= no_nap_before {
             match doze(slot) {
                 Some(at) => {

@@ -2473,6 +2473,7 @@ pub fn main() {
             hyperdrive::mount::guard_sign_out(cx);
         }
         last_window::start_gpu_log();
+    thumb_cache::start_pressure_watch(cx);
         quick_search::init(cx);
         usb_hotkey::init(cx);
         #[cfg(windows)]
