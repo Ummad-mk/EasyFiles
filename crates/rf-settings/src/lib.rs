@@ -228,6 +228,14 @@ pub struct NamedSession {
     pub marks: Vec<SessionTabMark>,
 }
 
+/// A named HyperSearch query that can be run again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedSearch {
+    pub name: String,
+    pub query: String,
+}
+
 /// A tab of the saved session that is pinned or has a name of its own. Kept apart from `session_tabs` (a list of places) so a settings
 /// file from before tabs could be pinned or named still loads: it simply has none.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1321,6 +1329,7 @@ pub struct Settings {
     /// The last searches run with Enter (newest first, ten at most): offered under the empty
     /// search box.
     pub search_history: Vec<String>,
+    pub saved_searches: Vec<SavedSearch>,
     /// Searches that opened a local result in Start, separate from the file manager's own history.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub start_search_history: Vec<String>,
@@ -2392,6 +2401,10 @@ pub struct Settings {
     pub hypertask_key: bool,
     pub hypersnip_snip: bool,
     pub clip_keep_pins: bool,
+    /// Keep clipboard history in memory for HyperSearch, only when enabled.
+    pub quick_search_clipboard: bool,
+    /// Text fragments excluded from clipboard history, case-insensitively.
+    pub quick_search_clipboard_excluded: Vec<String>,
     pub snip_autosave: bool,
     pub snip_sound: bool,
 
@@ -2594,6 +2607,7 @@ impl Default for Settings {
             recent_hidden: Vec::new(),
             recent_removed: Vec::new(),
             search_history: Vec::new(),
+            saved_searches: Vec::new(),
             start_search_history: Vec::new(),
             search_max_results: DEFAULT_SEARCH_MAX_RESULTS,
             toolbar_hidden: Vec::new(),
@@ -3020,6 +3034,8 @@ impl Default for Settings {
             hypertask_key: false,
             hypersnip_snip: true,
             clip_keep_pins: false,
+            quick_search_clipboard: false,
+            quick_search_clipboard_excluded: Vec::new(),
             snip_autosave: false,
             snip_sound: true,
             ferry_enabled: false,

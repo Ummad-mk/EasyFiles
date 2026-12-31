@@ -19,7 +19,7 @@ pub(super) fn menu_key(key: &str, m: &Modifiers) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
-    Open, NewTab, SearchFolder, Location, Preview, Admin, OpenWith, Terminal, Bookmark, Copy, CopyPath, CopyLink, Properties, More, Forget,
+    Open, NewTab, SearchFolder, Location, Preview, Admin, OpenWith, Terminal, Bookmark, Copy, CopyPath, CopyLink, Properties, More, Forget, DeleteClipboard, DeleteSearch,
 }
 
 fn commands(target: &Target, recent: bool) -> Vec<Command> {
@@ -56,6 +56,8 @@ fn commands(target: &Target, recent: bool) -> Vec<Command> {
             rows.extend([Properties, More]);
         }
         Target::Url { .. } | Target::Web { .. } => rows.push(CopyLink),
+        Target::Command { does: commands::Does::ClipboardCopy(_) } => rows.push(DeleteClipboard),
+        Target::Command { does: commands::Does::SavedSearch { .. } } => rows.push(DeleteSearch),
         Target::App { .. } | Target::Setting { .. } | Target::Calc { .. } | Target::RecycleBin | Target::Command { .. } => {}
     }
     if recent {
@@ -69,6 +71,7 @@ fn face(action: Command, target: &Target) -> (&'static str, L, &'static str) {
     match action {
         Open => match target {
             Target::Calc { .. } => (t!("Panoya kopyala"), L::Copy, "Enter"),
+            Target::Command { does: commands::Does::ClipboardCopy(_) } => (t!("Panoya kopyala"), L::Copy, "Enter"),
             Target::Web { .. } => (t!("Webde ara"), L::Search, "Enter"),
             Target::Url { .. } => (t!("Tarayıcıda aç"), L::Globe, "Enter"),
             _ => (t!("Aç"), L::SquareArrowOutUpRight, "Enter"),
@@ -87,6 +90,8 @@ fn face(action: Command, target: &Target) -> (&'static str, L, &'static str) {
         Properties => (t!("Özellikler"), L::Info, ""),
         More => (t!("Daha fazla seçenek göster"), L::Ellipsis, ""),
         Forget => (t!("Listeden kaldır"), L::X, "Shift+Delete"),
+        DeleteClipboard => (t!("Geçmişten sil"), L::Trash, ""),
+        DeleteSearch => (t!("Kaydedilen aramayı sil"), L::Trash, ""),
     }
 }
 
@@ -94,6 +99,22 @@ fn screen_point(pos: Point<Pixels>, window: &Window) -> (i32, i32) {
     let at = window.bounds().origin + pos;
     let device = |v: Pixels| (f32::from(v) * window.scale_factor()).round() as i32;
     (device(at.x), device(at.y))
+}
+
+pub(super) fn save_search(query: String, window: &mut Window, cx: &mut App) {
+    crate::prompt::show(
+        t!("Aramayı kaydet"), None, Some((query.clone(), String::new())),
+        vec![crate::prompt::Button::new(t!("Kaydet"), crate::prompt::Kind::Primary, move |text, _, cx| {
+            let name = text.unwrap_or_default().trim().to_string();
+            if name.is_empty() { return Err(t!("Bir ad yazın.").to_string()); }
+            if cx.global::<Settings>().saved_searches.iter().any(|s| s.name.eq_ignore_ascii_case(&name)) {
+                return Err(t!("Bu ad zaten kullanılıyor.").to_string());
+            }
+            let saved = crate::settings::SavedSearch { name, query: query.clone() };
+            crate::settings::update(cx, move |s| s.saved_searches.push(saved));
+            Ok(())
+        }), crate::prompt::Button::cancel()], window, cx,
+    );
 }
 
 impl QuickSearch {
@@ -142,6 +163,13 @@ impl QuickSearch {
                 row = row.hint(hint);
             }
             rows.push(row);
+        }
+        let query = self.input.read(cx).value().trim().to_string();
+        if !query.is_empty() && !super::is_clipboard_query(&query) {
+            rows.push(Row::Separator);
+            rows.push(Row::action(t!("Aramayı kaydet…"), MenuIcon::Lucide(L::Bookmark), move |window, cx| {
+                save_search(query.clone(), window, cx);
+            }));
         }
         let app = match &item.target {
             #[cfg(windows)]
@@ -197,6 +225,22 @@ impl QuickSearch {
             }
             (Preview, _) => return self.activate(How::Preview, cx),
             (Forget, _) => return self.forget_recent(Some(self.selected), cx),
+            (DeleteClipboard, Target::Command { does: commands::Does::ClipboardCopy(id) }) => {
+                #[cfg(windows)]
+                crate::clip_panel::edit(crate::clip_panel::Edit::Delete(*id), cx);
+                if self.selected < self.items.len() {
+                    self.items.remove(self.selected);
+                    self.selected = self.selected.min(self.items.len().saturating_sub(1));
+                }
+                cx.notify();
+                return;
+            }
+            (DeleteSearch, Target::Command { does: commands::Does::SavedSearch { name, .. } }) => {
+                let name = name.clone();
+                crate::settings::update(cx, move |s| s.saved_searches.retain(|saved| saved.name != name));
+                self.run_search(cx);
+                return;
+            }
             (CopyLink, Target::Url { url }) => cx.write_to_clipboard(ClipboardItem::new_string(url.clone())),
             (CopyLink, Target::Web { query }) => {
                 let url = web_url(cx.global::<Settings>().web_search, query);

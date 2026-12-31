@@ -77,6 +77,11 @@ pub fn paste(kept: &Kept, target: isize, listener: &Listener) -> PasteResult {
     paste_steps(&SystemEnv { listener: Some(listener), owner: listener.owner() }, kept, target)
 }
 
+/// Copies a history entry without sending a paste keystroke.
+pub fn copy(kept: &Kept, listener: &Listener) -> bool {
+    SystemEnv { listener: Some(listener), owner: listener.owner() }.write(kept)
+}
+
 /// The hidden panel can own an excluded text write without starting clipboard history.
 pub fn paste_text(text: String, target: isize, owner: isize, listener: Option<&Listener>) -> PasteResult {
     paste_text_with(text, target, owner, listener, || {})

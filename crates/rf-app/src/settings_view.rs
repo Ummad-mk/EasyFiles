@@ -2933,6 +2933,29 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
             sw("qs-allow-fullscreen", p, s.quick_search_allow_fullscreen, |s, v| s.quick_search_allow_fullscreen = v),
         ),
     ]);
+    #[cfg(windows)]
+    let excluded = s.quick_search_clipboard_excluded.join(", ");
+    #[cfg(windows)]
+    cards.push(card(
+        p, L::ClipboardPaste, t!("HyperSearch pano geçmişi"),
+        Some(t!("Kopyaları bellekte tutar. Aramak için clipboard yazın; geçmişi kapatınca silinir. Gizli olarak işaretlenen kopyalar kaydedilmez.")),
+        h_flex().gap_2().items_center()
+            .child(button("qs-clipboard-exclude", p, t!("Metni hariç tut…"), move |window, cx| {
+                crate::prompt::show(
+                    t!("Pano geçmişinden hariç tut"),
+                    Some(t!("Kaydedilmeyecek metin parçalarını virgülle ayırın. Bu yalnızca sonraki kopyaları etkiler.").to_string()),
+                    Some((excluded.clone(), String::new())),
+                    vec![crate::prompt::Button::new(t!("Kaydet"), crate::prompt::Kind::Primary, |text, _, cx| {
+                        let words = text.unwrap_or_default().split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect();
+                        settings::update(cx, move |s| s.quick_search_clipboard_excluded = words);
+                        Ok(())
+                    }), crate::prompt::Button::cancel()], window, cx,
+                );
+            }))
+            .child(button("qs-clipboard-clear", p, t!("Geçmişi temizle"), |_, cx| crate::clip_panel::edit(crate::clip_panel::Edit::ClearAll, cx)))
+            .child(sw("qs-clipboard", p, s.quick_search_clipboard, |s, v| s.quick_search_clipboard = v))
+            .into_any_element(),
+    ));
     if s.quick_search_bar {
         cards.push(card(p, L::Move, t!("Çubuğun yeri"), Some(t!("Çubuğu simgesinden sürükleyin; simgeye çift tıklamak onu kendi yerine döndürür")), bar_place));
     }
@@ -9746,7 +9769,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
             p,
             L::Activity,
             t!("Hafif mod"),
-            Some(t!("Animasyonları ve küçük resimleri kapatır. Pilde indeksleme için tek iş parçacığı kullanır. Diğer ayarlarınız korunur.")),
+            Some(t!("Animasyonları ve küçük resimleri kapatır. Pilde yeni indeksleme işlemleri için tek iş parçacığı kullanır. Desteklenen sürücülerde kullanılmayan dizini 30 saniye sonra bellekten çıkarır; sonraki arama daha yavaş olabilir. Diğer ayarlarınız korunur.")),
             sw("lightweight-mode", p, s.lightweight_mode, |s, v| s.lightweight_mode = v),
         ),
         shell(p)
@@ -10543,9 +10566,9 @@ fn about(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         card(
             p,
             L::FolderOpen,
-            "easyfiles",
+            "EasyFiles",
             Some(&version),
-            button("copy-ver", p, t!("Kopyala"), move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(format!("easyfiles {ver}")))),
+            button("copy-ver", p, t!("Kopyala"), move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(format!("EasyFiles {ver}")))),
         ),
         section(p, "GitHub"),
         link_row(p, "gh-star", L::Star, t!("GitHub'da yıldız ver"), Some(t!("easyfiles işinize yarıyorsa başkalarının da bulmasına yardım eder.")), |_, _| open_url(REPO_URL)),

@@ -101,10 +101,10 @@ pub fn launching() -> usize {
 }
 
 /// A shell action may outlive the search window, including in a one-shot launch.
-struct LaunchGuard;
+pub(crate) struct LaunchGuard;
 
 impl LaunchGuard {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         LAUNCHING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Self
     }
@@ -1207,7 +1207,7 @@ fn near_paths(query: &str) -> Vec<Item> {
 /// `here`: the folder the commands are for, when they are on (`Settings::quick_search_commands`); `None` in it: no folder is open.
 #[cfg(test)]
 fn search(query: &str, engine: WebSearch, with_bookmarks: bool, index_on: bool, show_recent: bool, here: Option<Option<&commands::Here>>) -> Found {
-    search_staged(query, SearchOptions { engine, with_bookmarks, index_on, show_recent, here, saved: &[], sessions: &[] }, &|| false, |_| {})
+    search_staged(query, SearchOptions { engine, with_bookmarks, index_on, show_recent, here, saved: &[], sessions: &[], searches: &[] }, &|| false, |_| {})
 }
 
 struct SearchOptions<'a> {
@@ -1218,6 +1218,7 @@ struct SearchOptions<'a> {
     here: Option<Option<&'a commands::Here>>,
     saved: &'a [crate::bookmarks::Bookmark],
     sessions: &'a [String],
+    searches: &'a [crate::settings::SavedSearch],
 }
 
 #[derive(Default)]
@@ -1265,7 +1266,7 @@ fn search_staged(
     query: &str, options: SearchOptions<'_>, stop: &(dyn Fn() -> bool + Sync),
     mut publish: impl FnMut(Vec<Item>),
 ) -> Found {
-    let SearchOptions { engine, with_bookmarks, index_on, show_recent, here, saved, sessions } = options;
+    let SearchOptions { engine, with_bookmarks, index_on, show_recent, here, saved, sessions, searches } = options;
     if let Some(path) = crate::aliases::resolve(query)
         && let Some(item) = direct_file_path(&path)
     {
@@ -1342,6 +1343,7 @@ fn search_staged(
     local.extend(saved_bookmark_items(saved, query));
     local.extend(alias_items(query));
     local.extend(session_items(sessions, query));
+    local.extend(saved_search_items(searches, query));
     local.extend(activity_items(query));
     publish(overlay_results(merge(query, local.clone(), Vec::new())));
     if stop() {
@@ -1373,6 +1375,17 @@ fn activity_items(query: &str) -> Vec<Item> {
         section: Section::Command,
         score,
     }]
+}
+
+fn saved_search_items(searches: &[crate::settings::SavedSearch], query: &str) -> Vec<Item> {
+    let query = fold(query.trim());
+    searches.iter().filter_map(|saved| {
+        let score = score(&saved.name, &query)?;
+        Some(Item {
+            target: Target::Command { does: commands::Does::SavedSearch { name: saved.name.clone(), query: saved.query.clone() } },
+            title: saved.name.clone(), detail: saved.query.clone(), section: Section::Command, score,
+        })
+    }).collect()
 }
 
 fn alias_items(query: &str) -> Vec<Item> {
@@ -1822,6 +1835,22 @@ pub(crate) fn window_open(cx: &App) -> bool {
     cx.try_global::<Host>().and_then(|h| h.window).is_some_and(|h| cx.windows().iter().any(|w| w.window_id() == h.window_id()))
 }
 
+pub(super) fn is_clipboard_query(query: &str) -> bool {
+    query.split_whitespace().next().is_some_and(|word| word.eq_ignore_ascii_case("clipboard"))
+}
+
+#[cfg(windows)]
+pub(crate) fn refresh_clipboard(cx: &mut App) {
+    let window = cx.try_global::<Host>().and_then(|h| h.window);
+    if let Some(window) = window {
+        let _ = window.update(cx, |search, _, cx| {
+            if is_clipboard_query(&search.input.read(cx).value()) {
+                search.run_search(cx);
+            }
+        });
+    }
+}
+
 pub fn close(cx: &mut App) {
     if let Some(w) = host(cx).window.take() {
         let moved = w.update(cx, |this, window, cx| {
@@ -2237,17 +2266,52 @@ impl QuickSearch {
         self.drag_press = None;
         let generation = self.generation;
         let query = self.input.read(cx).value().to_string();
+        #[cfg(windows)]
+        if is_clipboard_query(&query) {
+            self.search_stop = None;
+            let term = query.trim().split_once(char::is_whitespace).map_or("", |(_, rest)| rest).trim().to_lowercase();
+            if let Some(task) = crate::clip_panel::search_snapshot(term, cx) {
+                self._search = Some(cx.spawn(async move |this, cx| {
+                    let rows = task.await;
+                    let items = rows.into_iter().filter_map(|row| {
+                        use crate::clip_panel::Preview;
+                        let title = match row.shown {
+                            Preview::Text(text) | Preview::File(text) => text,
+                            Preview::Files(count, first) => format!("{first} (+{})", count.saturating_sub(1)),
+                            Preview::Image(Some((w, h))) => format!("{} {w} × {h}", t!("Resim")),
+                            Preview::Image(None) => t!("Resim").to_string(),
+                        };
+                        Some(Item { title, detail: t!("Pano geçmişi").to_string(), target: Target::Command { does: commands::Does::ClipboardCopy(row.id) }, section: Section::Command, score: 0 })
+                    }).collect();
+                    let _ = this.update(cx, |this, cx| {
+                        if this.generation == generation {
+                            this.apply_results(Found { items, index_building: false, index_off: false, index_failed: false }, true, cx);
+                        }
+                    });
+                }));
+            } else {
+                let title = match crate::clip_panel::status(cx) {
+                    crate::clip_panel::Status::Off => t!("Pano geçmişi kapalı"),
+                    crate::clip_panel::Status::Starting => t!("Pano geçmişi başlatılıyor…"),
+                    _ => t!("Pano geçmişi kullanılamıyor"),
+                };
+                let item = Item { title: title.to_string(), detail: t!("Ayarları aç").to_string(), target: Target::Command { does: commands::Does::ClipboardSettings }, section: Section::Command, score: 0 };
+                self.apply_results(Found { items: vec![item], index_building: false, index_off: false, index_failed: false }, true, cx);
+            }
+            return;
+        }
         let s = cx.global::<Settings>();
         let (engine, with_bookmarks, index_on, show_recent) = (s.web_search, s.quick_search_bookmarks, s.name_index, s.quick_search_recent);
         let (commands_on, here) = (s.quick_search_commands, self.here.clone());
         let sessions: Vec<String> = s.saved_sessions.iter().map(|session| session.name.clone()).collect();
+        let searches = s.saved_searches.clone();
         let saved = crate::bookmarks::items(cx);
         let cancel = Arc::new(AtomicBool::new(false));
         self.search_stop = Some(StopSearch(Arc::clone(&cancel)));
         let (send, mut results) = futures::channel::mpsc::unbounded();
         let work = cx.background_spawn(async move {
             let stopped = || cancel.load(Ordering::Relaxed);
-            let options = SearchOptions { engine, with_bookmarks, index_on, show_recent, here: commands_on.then_some(here.as_ref()), saved: &saved, sessions: &sessions };
+            let options = SearchOptions { engine, with_bookmarks, index_on, show_recent, here: commands_on.then_some(here.as_ref()), saved: &saved, sessions: &sessions, searches: &searches };
             let found = search_staged(&query, options, &stopped, |items| {
                 if !stopped() && !items.is_empty() {
                     let found = Found { items, index_building: false, index_off: false, index_failed: false };
@@ -2420,7 +2484,7 @@ impl QuickSearch {
                 rf_win::look::win::set_topmost(self.hwnd, false);
                 rf_win::look::win::allow_any_foreground();
                 self.previewing = true;
-                crate::look::ipc::send(crate::look::ipc::Msg::Show(path.clone(), crate::look::ShowOpts::default()), true);
+                crate::look::ipc::send(crate::look::ipc::Msg::ShowBeside(path.clone(), self.hwnd), true);
             }
             (Target::Path { path, dir: true }, How::Open) if item.section == Section::Command && self.here.as_ref().is_some_and(|h| !h.outside) => {
                 // (".." and "~" go there in the tab they were typed for)
@@ -2467,7 +2531,7 @@ impl QuickSearch {
                 });
             }
             (Target::Calc { result }, _) => cx.write_to_clipboard(ClipboardItem::new_string(result.clone())),
-            (Target::Command { does: commands::Does::Fill(text) }, _) => {
+            (Target::Command { does: commands::Does::Fill(text) | commands::Does::SavedSearch { query: text, .. } }, _) => {
                 let text = text.clone();
                 // (this view is being updated, and the box needs its window)
                 cx.defer(move |cx| {
@@ -2937,6 +3001,7 @@ impl Render for QuickSearch {
                             let moved = this.pointer.replace(ev.position).is_some_and(|at| at != ev.position);
                             if moved && this.selected != ix {
                                 this.selected = ix;
+                                this.follow_preview(cx);
                                 cx.notify();
                             }
                         }))
@@ -3120,6 +3185,14 @@ impl Render for QuickSearch {
                 }
                 let m = &ev.keystroke.modifiers;
                 let key = ev.keystroke.key.as_str();
+                if key == "s" && m.control && !m.alt && !m.shift && !m.platform && preview_keys != "ctrl-s" {
+                    let query = this.input.read(cx).value().trim().to_string();
+                    if !query.is_empty() && !is_clipboard_query(&query) {
+                        cx.stop_propagation();
+                        if !ev.is_held { result_menu::save_search(query, window, cx); }
+                        return;
+                    }
+                }
                 if key == "space" && m.control && !m.alt && !m.shift && !m.platform {
                     let hovered = this.hovered_target.as_ref().and_then(|target| {
                         this.items.iter().position(|item| item.target.key() == *target && matches!(item.target, Target::Path { .. }))
@@ -3450,6 +3523,15 @@ mod tests {
 
     // (not `super::*`: gpui's own `test` attribute would come with it)
     use super::{Bookmark, Section, Target, WebSearch, app_score, direct_web_url, drag_path, file_score, fold, index_query, parse_bookmarks, recycle_bin_item, score, score_with, search, web_url};
+
+    #[test]
+    fn saved_searches_match_the_name_and_preserve_the_query() {
+        let saved = [crate::settings::SavedSearch { name: "Work PDFs".into(), query: "ext:pdf report".into() }];
+        let results = super::saved_search_items(&saved, "work");
+        assert_eq!(results.len(), 1);
+        assert!(matches!(&results[0].target, Target::Command { does: super::commands::Does::SavedSearch { query, .. } } if query == "ext:pdf report"));
+        assert!(super::saved_search_items(&saved, "unrelated").is_empty());
+    }
 
     #[test]
     fn the_saved_list_of_apps_comes_back_as_it_was_and_a_broken_or_empty_one_is_no_list() {

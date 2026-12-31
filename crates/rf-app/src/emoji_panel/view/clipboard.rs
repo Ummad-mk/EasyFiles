@@ -131,7 +131,7 @@ impl Panel {
         }).detach();
     }
 
-    fn clip_edit(&self, generation: u64, edit: Edit, cx: &App) {
+    fn clip_edit(&self, generation: u64, edit: Edit, cx: &mut App) {
         if self.pages.as_ref().is_some_and(|p| p.generation == generation && p.opening && p.tab == Tab::Clipboard) {
             clip::edit(edit, cx);
         }

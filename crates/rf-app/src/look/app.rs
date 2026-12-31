@@ -176,6 +176,7 @@ fn sync_tray(cx: &App) {
 fn handle(msg: Msg, cx: &mut App) {
     match msg {
         Msg::Show(p, o) => LookManager::show(p, o, cx),
+        Msg::ShowBeside(p, anchor) => LookManager::show_beside(p, anchor, cx),
         Msg::Toggle(p) => match LookManager::toggle_action_for(cx) {
             ToggleAction::Close => LookManager::close(cx),
             ToggleAction::Open | ToggleAction::Raise => {

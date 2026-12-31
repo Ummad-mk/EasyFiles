@@ -15,9 +15,9 @@ BEGIN
   BEGIN
     BLOCK "041F04B0"
     BEGIN
-      VALUE "FileDescription", "easyfiles"
+      VALUE "FileDescription", "EasyFiles"
       VALUE "CompanyName", "Gelen Medya"
-      VALUE "ProductName", "easyfiles"
+      VALUE "ProductName", "EasyFiles"
       VALUE "FileVersion", "0.1.0"
       VALUE "ProductVersion", "0.1.0"
       VALUE "OriginalFilename", "easyfiles.exe"

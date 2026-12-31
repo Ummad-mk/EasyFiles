@@ -33,6 +33,9 @@ pub enum Does {
     OpenSession(String),
     SwitchWindow { hwnd: isize, pid: u32 },
     ShowActivity,
+    ClipboardCopy(u64),
+    ClipboardSettings,
+    SavedSearch { name: String, query: String },
 }
 
 impl Does {
@@ -48,6 +51,9 @@ impl Does {
             Does::OpenSession(_) => L::FolderOpen,
             Does::SwitchWindow { .. } => L::AppWindow,
             Does::ShowActivity => L::Activity,
+            Does::ClipboardCopy(_) => L::ClipboardCopy,
+            Does::ClipboardSettings => L::Settings,
+            Does::SavedSearch { .. } => L::Search,
         }
     }
 }
@@ -237,7 +243,15 @@ pub(super) fn with(commands: Commands, mut found: Vec<Item>) -> Vec<Item> {
 pub(super) fn run(what: Does, here: Option<&Here>, cx: &mut App) {
     match what {
         Does::Fill(_) => {}
+        Does::SavedSearch { .. } => {}
+        Does::ClipboardSettings => crate::settings_view::open_link("search/hypersearch", cx),
         Does::OpenSession(name) => crate::workspace::open_named_session(&name, cx),
+        Does::ClipboardCopy(id) => {
+            #[cfg(windows)]
+            crate::clip_panel::copy_entry(id, cx);
+            #[cfg(not(windows))]
+            let _ = id;
+        }
         Does::SwitchWindow { hwnd, pid } => {
             #[cfg(windows)]
             super::launch(move || {

@@ -221,7 +221,7 @@ pub fn dib_as_bmp(dib: &[u8]) -> Option<Vec<u8>> {
 pub enum Status { Off, Unavailable, Starting, Failed, Ready }
 
 #[derive(Clone, Copy)]
-pub enum Edit { Pin(u64), Delete(u64), Clear }
+pub enum Edit { Pin(u64), Delete(u64), Clear, ClearAll }
 
 struct Recording {
     listener: Arc<Listener>,
@@ -230,6 +230,7 @@ struct Recording {
     pins: Option<Arc<PinFile>>,
     changes: Arc<AtomicU64>,
     active: Arc<AtomicBool>,
+    excluded: Arc<parking_lot::RwLock<Vec<String>>>,
 }
 
 impl Global for Recording {}
@@ -245,8 +246,11 @@ fn wanted(cx: &App) -> bool {
     crate::keylayer::history_enabled(cx)
 }
 
-pub fn status(_cx: &App) -> Status {
-    Status::Off
+pub fn status(cx: &App) -> Status {
+    if !wanted(cx) { Status::Off }
+    else if cx.has_global::<Recording>() { Status::Ready }
+    else if cx.has_global::<Starting>() { Status::Starting }
+    else { Status::Failed }
 }
 
 /// Whether the last [`sync`] saw the pins kept on disk: switching that or the history off removes the file, a start with it off does
@@ -264,6 +268,7 @@ fn pins_path() -> Option<std::path::PathBuf> {
 
 pub fn sync(cx: &mut App) {
     let keep = keeps_pins(cx);
+    let excluded = cx.global::<Settings>().quick_search_clipboard_excluded.iter().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect::<Vec<_>>();
     let forget = WAS_KEPT.swap(keep, Ordering::AcqRel) && !keep;
     if !wanted(cx) {
         if cx.has_global::<Recording>() {
@@ -286,6 +291,7 @@ pub fn sync(cx: &mut App) {
         return;
     }
     if let Some(r) = cx.try_global::<Recording>() {
+        *r.excluded.write() = excluded;
         // The switch while the history runs: what is pinned now goes to the disk, or the file goes.
         if let Some(pins) = r.pins.clone() && pins.want(keep) {
             let (store, changes) = (r.store.clone(), r.changes.clone());
@@ -310,8 +316,12 @@ pub fn sync(cx: &mut App) {
             // Startup can time out and a stopped listener can finish a late read.
             // Only a listener accepted by the host may keep a copy.
             let active = Arc::new(AtomicBool::new(false));
+            let excluded = Arc::new(parking_lot::RwLock::new(excluded));
+            let filter = excluded.clone();
             let (items, rev, live, file) = (Arc::downgrade(&store), changes.clone(), active.clone(), pins.clone());
             listener::start(move |kept| {
+                let exclusions = filter.read().clone();
+                if excluded_text(&kept, &exclusions) { return; }
                 let Some(items) = items.upgrade() else { return };
                 let mut store = items.lock();
                 let pinned = store.pins_revision();
@@ -323,7 +333,7 @@ pub fn sync(cx: &mut App) {
                     let items = items.clone();
                     pool.spawn_blocking(move || file.save(&items)).detach();
                 }
-            }).map(|listener| Recording { listener: Arc::new(listener), store, pins, changes, active })
+            }).map(|listener| Recording { listener: Arc::new(listener), store, pins, changes, active, excluded })
         }).await;
         cx.update(|cx| {
             cx.remove_global::<Starting>();
@@ -342,8 +352,47 @@ pub fn sync(cx: &mut App) {
     }).detach();
 }
 
+fn excluded_text(kept: &Kept, excluded: &[String]) -> bool {
+    if excluded.is_empty() { return false; }
+    match kept {
+        Kept::Text(text) => {
+            let folded = text.to_lowercase();
+            excluded.iter().any(|s| !s.is_empty() && folded.contains(s))
+        }
+        _ => false,
+    }
+}
+
 pub fn revision(cx: &App) -> u64 {
     cx.try_global::<Recording>().map_or(0, |r| r.changes.load(Ordering::Acquire))
+}
+
+/// Small descriptions for searching history, without loading image thumbnails.
+pub fn search_snapshot(query: String, cx: &App) -> Option<gpui::Task<Vec<Row>>> {
+    let store = cx.try_global::<Recording>()?.store.clone();
+    Some(cx.background_executor().spawn(async move {
+        store.lock().entries().filter(|entry| match &entry.kept {
+            Kept::Text(text) => text.to_lowercase().contains(&query),
+            Kept::Files { paths, .. } => query.is_empty() || paths.iter().any(|path| path.to_string_lossy().to_lowercase().contains(&query)),
+            Kept::Image { .. } => query.is_empty() || "image".contains(&query) || "resim".contains(&query),
+        }).take(100).map(|entry| Row {
+            id: entry.id, pinned: entry.pinned, shown: preview(&entry.kept), thumb: None,
+        }).collect()
+    }))
+}
+
+/// Copies an entry to the clipboard, leaving the target application untouched.
+pub fn copy_entry(id: u64, cx: &App) {
+    let Some(r) = cx.try_global::<Recording>() else { return };
+    let (store, listener) = (r.store.clone(), r.listener.clone());
+    let guard = crate::quick_search::LaunchGuard::new();
+    cx.background_executor().spawn_blocking(move || {
+        let _guard = guard;
+        let entry = store.lock().get(id).cloned();
+        if let Some(entry) = entry {
+            let _ = paste::copy(&entry.kept, &listener);
+        }
+    }).detach();
 }
 
 /// Only previews cross to the view. Even a single text entry can be a megabyte.
@@ -373,22 +422,37 @@ pub fn snapshot(cx: &App) -> Option<gpui::Task<Vec<Row>>> {
     }))
 }
 
-pub fn edit(edit: Edit, cx: &App) {
+pub fn edit(edit: Edit, cx: &mut App) {
     let Some(r) = cx.try_global::<Recording>() else { return };
     let (store, pins, changes) = (r.store.clone(), r.pins.clone(), r.changes.clone());
-    cx.background_executor().spawn_blocking(move || {
+    let task = cx.background_executor().spawn_blocking(move || {
         {
             let mut store = store.lock();
             match edit {
                 Edit::Pin(id) => { store.toggle_pin(id); }
-                Edit::Delete(id) => { store.remove(id); }
-                Edit::Clear => store.clear(true),
+                Edit::Delete(id) => {
+                    store.remove(id);
+                    THUMBS.lock().remove(&id);
+                }
+                Edit::Clear => {
+                    store.clear(true);
+                    let mut thumbs = THUMBS.lock();
+                    thumbs.retain(|id, _| store.get(*id).is_some());
+                }
+                Edit::ClearAll => {
+                    store.clear(false);
+                    THUMBS.lock().clear();
+                }
             }
         }
         changes.fetch_add(1, Ordering::Release);
         if let Some(pins) = pins {
             pins.save(&store);
         }
+    });
+    cx.spawn(async move |cx| {
+        task.await;
+        cx.update(crate::keylayer::history_changed);
     }).detach();
 }
 
@@ -405,6 +469,14 @@ pub fn paste_entry(id: u64, target: isize, cx: &App) -> Option<gpui::Task<PasteR
 mod tests {
     // (explicit names: `super::*` would bring the toolkit's own `test` attribute along and shadow the standard one)
     use super::{ClipKey, Kept, Preview, page_size, image_size, dib_as_bmp, thumbnail, move_selection, note_for, picture_source, preview, selected_index, visible_rows};
+
+    #[test]
+    fn excluded_text_is_not_case_sensitive() {
+        let filters = vec!["secret".to_string()];
+        assert!(super::excluded_text(&Kept::Text("A SECRET value".into()), &filters));
+        assert!(!super::excluded_text(&Kept::Text("ordinary text".into()), &filters));
+        assert!(!super::excluded_text(&Kept::Text("ordinary text".into()), &[String::new()]));
+    }
 
     #[test]
     fn a_copied_picture_gets_a_small_copy_for_its_row() {

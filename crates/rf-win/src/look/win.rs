@@ -40,6 +40,37 @@ pub fn work_area_of(hwnd: isize) -> [f32; 4] {
     unsafe { work_of(MonitorFromWindow(h(hwnd), MONITOR_DEFAULTTONEAREST)) }
 }
 
+/// Places a preview beside its search window without activating either window.
+pub fn place_beside(preview: isize, anchor: isize) {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    unsafe {
+        let (mut a, mut p) = (RECT::default(), RECT::default());
+        if GetWindowRect(h(anchor), &mut a).is_err() || GetWindowRect(h(preview), &mut p).is_err() { return; }
+        let monitor = MonitorFromWindow(h(anchor), MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() { return; }
+        let work = info.rcWork;
+        let work_w = (work.right - work.left).max(0);
+        let work_h = (work.bottom - work.top).max(0);
+        if work_w == 0 || work_h == 0 { return; }
+        let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(h(preview)).max(96) as i32;
+        let gap = 12 * dpi / 96;
+        let width = (p.right - p.left).clamp(0, work_w);
+        let height = (p.bottom - p.top).clamp(0, work_h);
+        let space_right = (work.right - a.right - gap).max(0);
+        let space_left = (a.left - work.left - gap).max(0);
+        let on_right = space_right >= width || space_right >= space_left;
+        let available = if on_right { space_right } else { space_left };
+        let min_width = (320 * dpi / 96).min(work_w);
+        let placed_width = if available >= min_width { width.min(available) } else { width };
+        let x = if on_right { a.right + gap } else { a.left - gap - placed_width };
+        let x = x.min(work.right - placed_width).max(work.left);
+        let y = a.top.min(work.bottom - height).max(work.top);
+        let _ = SetWindowPos(h(preview), None, x, y, placed_width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
 /// Başka bir sürecin (ör. DirectLook'tan çağrılan easyfiles) pencereyi öne alabilmesine izin verir;
 /// yoksa Windows ön plan kilidi yüzünden pencere yalnız görev çubuğunda yanıp söner.
 pub fn allow_any_foreground() {

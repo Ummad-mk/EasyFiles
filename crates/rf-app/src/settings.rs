@@ -364,11 +364,19 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
         crate::hyperdrive::apply(s.hyperdrive_enabled, cx);
     }
     s.apply_side_effects();
+    #[cfg(windows)]
+    if s.quick_search_clipboard != old.quick_search_clipboard || s.quick_search_clipboard_excluded != old.quick_search_clipboard_excluded {
+        crate::clip_panel::sync(cx);
+        crate::keylayer::history_changed(cx);
+    }
     if window_changed {
         apply_window_theme(cx);
     }
     let icon_pack_changed = s.icon_theme != old.icon_theme || s.icon_theme_pack != old.icon_theme_pack || s.theme_folder != old.theme_folder;
     let theme_changed = s.theme != old.theme;
+    if s.lightweight_mode && !old.lightweight_mode {
+        crate::thumb_cache::clear_memory(cx);
+    }
     s.save_in_background(move |_| {
         // after the save, or DirectLook reads the old value (two tray icons once background mode was turned on)
         if directlook_reload {

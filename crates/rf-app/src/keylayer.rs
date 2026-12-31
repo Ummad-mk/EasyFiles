@@ -6,8 +6,10 @@ pub fn emoji_enabled(cx: &App) -> bool {
     cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.emoji_panel)
 }
 
-pub fn history_enabled(_cx: &App) -> bool {
-    false
+pub fn history_enabled(cx: &App) -> bool {
+    cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.quick_search_clipboard)
 }
 
-pub fn history_changed(_cx: &mut App) {}
+pub fn history_changed(cx: &mut App) {
+    crate::quick_search::refresh_clipboard(cx);
+}

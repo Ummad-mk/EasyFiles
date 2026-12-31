@@ -30,6 +30,8 @@ const PAIR: char = '\u{1F}';
 pub enum Msg {
     /// Göster (komut satırı `--look`).
     Show(PathBuf, ShowOpts),
+    /// A preview positioned beside the search window that requested it.
+    ShowBeside(PathBuf, isize),
     /// Açıksa kapat, değilse göster (easyfiles'ta Boşluk).
     Toggle(PathBuf),
     /// Seçim değişti: açıksa bu dosyaya geç, değilse bir şey yapma.
@@ -57,18 +59,20 @@ impl Msg {
     /// Messages that may open or raise a preview window in the DirectLook process and need Windows
     /// foreground permission when "Focus the window when it opens" is on (issue 4445).
     pub fn grants_foreground(&self) -> bool {
-        matches!(self, Msg::Show(..) | Msg::Toggle(..) | Msg::Compare(..))
+        matches!(self, Msg::Show(..) | Msg::ShowBeside(..) | Msg::Toggle(..) | Msg::Compare(..))
     }
 
     /// Messages that say what the preview shows now: the newest of them makes the ones before it void.
     fn says_what_shows(&self) -> bool {
-        matches!(self, Msg::Show(..) | Msg::Toggle(..) | Msg::Follow(_) | Msg::Compare(..) | Msg::Close | Msg::AfterDelete(_))
+        matches!(self, Msg::Show(..) | Msg::ShowBeside(..) | Msg::Toggle(..) | Msg::Follow(_) | Msg::Compare(..) | Msg::Close | Msg::AfterDelete(_))
     }
 
     pub fn encode(&self) -> String {
         let opts = |o: &ShowOpts| [(o.topmost, "top"), (o.pin, "pin")].iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect::<Vec<_>>().join(",");
         match self {
             Msg::Show(p, o) => format!("{PREFIX}show|{}|{}", opts(o), p.display()),
+            // Older DirectLook processes ignore the extra option but can still show the file.
+            Msg::ShowBeside(p, anchor) => format!("{PREFIX}show|beside={anchor}|{}", p.display()),
             Msg::Toggle(p) => format!("{PREFIX}toggle|{}", p.display()),
             Msg::Follow(p) => format!("{PREFIX}follow|{}", p.display()),
             // (U+001F, which no Windows path holds, parts the two)
@@ -94,16 +98,18 @@ impl Msg {
             "show" => {
                 let (opts, path) = arg.split_once('|')?;
                 let mut o = ShowOpts::default();
+                let mut beside = None;
                 for w in opts.split(',') {
                     match w {
                         "top" => o.topmost = true,
                         "pin" => o.pin = true,
-                        _ => {}
+                        _ => if let Some(anchor) = w.strip_prefix("beside=") { beside = anchor.parse::<isize>().ok(); },
                     }
                 }
-                Msg::Show(PathBuf::from(path), o)
+                if let Some(anchor) = beside { Msg::ShowBeside(PathBuf::from(path), anchor) } else { Msg::Show(PathBuf::from(path), o) }
             }
             "toggle" => Msg::Toggle(PathBuf::from(arg)),
+            "beside" => { let (anchor, path) = arg.split_once('|')?; Msg::ShowBeside(PathBuf::from(path), anchor.parse().ok()?) },
             "follow" => Msg::Follow(PathBuf::from(arg)),
             "compare" => {
                 let (a, b) = arg.split_once(PAIR)?;
@@ -298,6 +304,7 @@ mod tests {
         let p = PathBuf::from(r"C:\a b\ş|x.mp4");
         for m in [
             Msg::Show(p.clone(), ShowOpts { topmost: true, pin: false }),
+            Msg::ShowBeside(p.clone(), 12345),
             Msg::Toggle(p.clone()),
             Msg::Follow(p.clone()),
             Msg::Compare(p.clone(), PathBuf::from(r"D:\yedek\ş|x.mp4")),

@@ -221,6 +221,16 @@ All numbers: one machine (Ryzen 7 9800X3D, 32 GB, NVMe SSD, Windows 11), upstrea
   apps' Open and Save dialogs — without replacing Windows' taskbar or desktop.
 - **49 languages**, following the system's.
 
+In quick search, press <kbd>Ctrl</kbd>+<kbd>Space</kbd> to toggle a DirectLook preview beside the
+results when screen space allows. Press <kbd>Ctrl</kbd>+<kbd>S</kbd> to save the current query under a
+name, then search for that name to run it again. Queries such as `time London` show the current time
+using Windows' time-zone rules.
+
+Clipboard history is off by default. Enable it under Settings › HyperSearch, then type `clipboard`
+to search it. History stays in memory and is cleared when turned off; the settings include controls
+to clear it and exclude text fragments from future copies. You can also delete individual entries
+from their Actions menu. Copies marked private by their source are skipped.
+
 <img alt="EasyFiles showing a folder of wallpapers in grid view with one selected and shown in the preview pane on the right, in black and emerald-green theme" src="docs/readme/grid.png" width="100%">
 
 ## DirectLook

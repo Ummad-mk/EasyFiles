@@ -37,12 +37,15 @@ fn time_in_zone(query: &str) -> Option<String> {
     if !zone.get(..3).is_some_and(|prefix| prefix.eq_ignore_ascii_case("utc")) {
         let key = match zone.to_ascii_lowercase().as_str() {
             "london" => "GMT Standard Time",
-            "new york" => "Eastern Standard Time",
+            "new york" | "toronto" => "Eastern Standard Time",
             "los angeles" => "Pacific Standard Time",
             "chicago" => "Central Standard Time",
             "denver" => "Mountain Standard Time",
             "paris" | "berlin" | "rome" => "W. Europe Standard Time",
             "dubai" => "Arabian Standard Time",
+            "istanbul" => "Turkey Standard Time",
+            "karachi" => "Pakistan Standard Time",
+            "beijing" | "shanghai" => "China Standard Time",
             "delhi" | "mumbai" | "kolkata" => "India Standard Time",
             "tokyo" => "Tokyo Standard Time",
             "sydney" => "AUS Eastern Standard Time",

@@ -61,6 +61,17 @@ fn native(path: PathBuf) -> PathBuf {
 }
 
 impl LookManager {
+    pub fn show_beside(path: PathBuf, anchor: isize, cx: &mut App) {
+        Self::show_with_focus(path, ShowOpts::default(), Some(false), cx);
+        #[cfg(windows)]
+        Self::with_active(cx, |v, window, _| {
+            let hwnd = v.hwnd;
+            rf_win::look::win::place_beside(hwnd, anchor);
+            window.on_next_frame(move |_, _| rf_win::look::win::place_beside(hwnd, anchor));
+        });
+        #[cfg(not(windows))]
+        let _ = anchor;
+    }
     fn global(cx: &mut App) -> &mut LookManager {
         cx.default_global::<LookManager>()
     }
@@ -112,9 +123,13 @@ impl LookManager {
     }
 
     pub fn show(path: PathBuf, opts: ShowOpts, cx: &mut App) {
+        Self::show_with_focus(path, opts, None, cx);
+    }
+
+    fn show_with_focus(path: PathBuf, opts: ShowOpts, focus_override: Option<bool>, cx: &mut App) {
         trace::start();
         let path = native(path);
-        let focus_on_open = cx.global::<LookSettings>().look_focus_on_open;
+        let focus_on_open = focus_override.unwrap_or(cx.global::<LookSettings>().look_focus_on_open);
         if opts.pin {
             Self::pin_current(cx);
         } else if Self::with_active(cx, |v, w, cx| {
@@ -137,15 +152,16 @@ impl LookManager {
         {
             return;
         }
-        Self::open(path, opts, None, cx);
+        Self::open(path, opts, None, Some(focus_on_open), cx);
         if opts.pin {
             Self::pin_current(cx);
         }
     }
 
     /// `other`: a second file, compared with `path` (see [`LookManager::compare`]).
-    fn open(path: PathBuf, opts: ShowOpts, other: Option<PathBuf>, cx: &mut App) {
+    fn open(path: PathBuf, opts: ShowOpts, other: Option<PathBuf>, focus_override: Option<bool>, cx: &mut App) {
         let s = cx.global::<LookSettings>().clone();
+        let focus_on_open = focus_override.unwrap_or(s.look_focus_on_open);
         let work = rect(rf_win::look::win::work_area_at_cursor());
         // a file in a slow place (a network drive) opens off the UI thread, in the window (two compared files always do)
         let slow = other.is_none() && rf_win::drives::slow_to_read(&path);
@@ -171,7 +187,7 @@ impl LookManager {
             window_bounds: Some(WindowBounds::Windowed(Bounds { origin: point(px(r.x), px(r.y)), size: gpui::size(px(r.w), px(r.h)) })),
             window_min_size: Some(gpui::size(px(geometry::MIN_SIZE.0), px(geometry::MIN_SIZE.1))),
             window_background: backdrop(&s),
-            focus: s.look_focus_on_open,
+            focus: focus_on_open,
             ..rf_ui::title_bar::window_options()
         };
         // (a name of its own on Linux: the compositor's rules can float the preview instead of tiling it beside the list, issue 2)
@@ -191,7 +207,7 @@ impl LookManager {
             })
         }) {
             Ok(h) => {
-                if s.look_focus_on_open {
+                if focus_on_open {
                     // ShowWindow(SW_SHOW) alone may not activate a window opened by a background
                     // process; activate_window() presents, shows, and calls SetForegroundWindow
                     // (issue 4445).
@@ -256,7 +272,7 @@ impl LookManager {
         {
             return;
         }
-        Self::open(left, ShowOpts::default(), Some(right), cx);
+        Self::open(left, ShowOpts::default(), Some(right), None, cx);
     }
 
     pub fn close(cx: &mut App) {
