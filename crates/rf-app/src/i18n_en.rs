@@ -403,6 +403,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Rust + GPUI ile yazılmış, hiç donmayan hafif dosya yöneticisi.", "A lightweight file manager written in Rust + GPUI that never freezes."),
     ("İşlem beklenmedik şekilde sonlandı", "The operation ended unexpectedly"),
     ("Kopyalanıyor", "Copying"),
+    ("Kopyalandı", "Copied"),
+    ("Kesildi", "Cut"),
     ("Taşınıyor", "Moving"),
     ("Çıkarılıyor:", "Extracting:"),
     ("Arşivde bulunamadı", "Not found in the archive"),

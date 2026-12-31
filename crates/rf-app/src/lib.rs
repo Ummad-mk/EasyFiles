@@ -186,6 +186,7 @@ mod stopped_drives;
 mod usb_hotkey;
 #[cfg(windows)]
 mod dialog_jump;
+mod op_hud;
 mod transfer_view;
 mod tags;
 mod undo;

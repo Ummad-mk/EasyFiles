@@ -13238,8 +13238,8 @@ impl Workspace {
                 busy = true;
             }
         }
-        // a running operation's strip, given what else this bar holds (it takes the room that is left)
-        let strip = strip_bar_w.and_then(|bar_w| {
+        // a running operation's strip, given what else this bar holds (skipped when the floating Action Pill HUD shows it)
+        let strip = strip_bar_w.filter(|_| !crate::op_hud::covers_op(&self.ops, window, cx)).and_then(|bar_w| {
             let held = rf_core::transfer::BarContents {
                 items: in_folder,
                 selected: in_folder && sel > 0,
@@ -17370,6 +17370,7 @@ impl Render for Workspace {
                 theme::titlebar_h() + px(if windows_theme { 60. } else { theme::address_row_h(false) - 4. }),
                 cx,
             ))
+            .children(crate::op_hud::render(&self.ops, &p, show_statusbar, self.picker.is_some(), handle, cx))
             .children(crate::status_center::update_toast(&p, self.picker.is_some(), cx.global::<crate::settings::Settings>().dismissed_update.as_deref()))
             .children(quick_look_layer)
             .children(recent_list)

@@ -2983,11 +2983,10 @@ impl Render for QuickSearch {
                     .px_2()
                     .gap_3()
                     .items_center()
-                    .rounded(if bar { px(bar_look::ROW_RADIUS) } else { theme::RADIUS_SM })
-                    .when(sel && !bar, |d| d.bg(p.selection).child(theme::selection_pill(&p)))
-                    .when(bar, |d| d.border_1().border_color(if sel { p.accent.opacity(0.65) } else { transparent_black() }))
-                    .when(sel && bar, |d| d.bg(p.selection))
-                    .when(sel && bar, |d| d.bg(p.accent.opacity(0.14)))
+                    .rounded(if bar { px(bar_look::ROW_RADIUS) } else { px(9.) })
+                    .border_1()
+                    .border_color(if sel { p.accent.opacity(if bar { 0.55 } else { 0.36 }) } else { transparent_black() })
+                    .when(sel, |d| d.bg(p.accent.opacity(0.14)).child(theme::selection_pill(&p)))
                     .on_hover(cx.listener(move |this, on: &bool, _, _| {
                         if *on {
                             this.hovered_target = Some(hover_target.clone());
@@ -3021,11 +3020,25 @@ impl Render for QuickSearch {
                                     rf_ui::tooltip::text(text, cx)
                                 }
                             }))
-                            .when(bar, |d| d.child(bar_look::title(title.clone(), &query, &p)))
-                            .when(!bar, |d| d.child(div().text_sm().truncate().child(title)))
+                            .child(bar_look::title(title.clone(), &query, &p))
                             .when(!item.detail.is_empty(), |d| d.child(div().text_xs().text_color(p.text_tertiary).truncate().child(item.detail.clone()))),
                     )
-                    .when(!hint.is_empty(), |d| d.child(div().flex_shrink_0().map(|d| if bar { d.text_base() } else { d.text_xs() }).text_color(p.text_tertiary).child(hint)))
+                    .when(!hint.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(7.))
+                                .py(px(2.))
+                                .rounded(px(6.))
+                                .bg(p.accent.opacity(0.16))
+                                .border_1()
+                                .border_color(p.accent.opacity(0.32))
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.accent)
+                                .child(hint),
+                        )
+                    })
                     // a recent item can be taken off the list: its × under the pointer, Shift+Delete on the selected row (issue 1230)
                     .when(recent, |d| {
                         d.child(
@@ -3303,7 +3316,21 @@ impl Render for QuickSearch {
                                     } else if rf_win::osver::build() >= 22000 { f32::from(theme::RADIUS) } else { 0. };
                                     d.child(crate::seasonal::frost_corners(corner, 0., p.dark))
                                 })
-                                .when(!bar, |d| d.child(Icon::new(L::Search).size(icon::XL).text_color(p.text_secondary)))
+                                .when(!bar, |d| {
+                                    d.child(
+                                        div()
+                                            .size(px(34.))
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(10.))
+                                            .bg(p.accent.opacity(0.14))
+                                            .border_1()
+                                            .border_color(p.accent.opacity(0.30))
+                                            .child(Icon::new(L::Search).size(icon::MD).text_color(p.accent)),
+                                    )
+                                })
                                 .when(bar, |d| {
                                     // the icon is the bar's handle: a drag moves the bar, a double click puts it back
                                     d.child(div().id("qs-handle").flex_shrink_0().cursor_grab().children(hypersearch_logo()).on_mouse_down(
@@ -3372,21 +3399,38 @@ impl Render for QuickSearch {
                             d.child(bar_look::footer(crate::keymap_editor::pretty(&keys), hints, &p))
                         })
                         .when(n > 0 && !bar, |d| {
+                            let chip = |text: SharedString| {
+                                div()
+                                    .px(px(6.))
+                                    .py(px(1.5))
+                                    .rounded(px(5.))
+                                    .bg(p.text.opacity(0.06))
+                                    .border_1()
+                                    .border_color(p.text.opacity(0.08))
+                                    .text_color(p.text_secondary)
+                                    .child(text)
+                            };
                             d.child(
                                 h_flex()
-                                    .h(px(30.))
+                                    .h(px(34.))
                                     .px_4()
-                                    .gap_4()
+                                    .gap_2()
                                     .items_center()
                                     .border_t_1()
                                     .border_color(p.divider)
+                                    .bg(p.text.opacity(0.025))
                                     .text_xs()
                                     .text_color(p.text_tertiary)
-                                    .when(on_command, |d| d.child(t!("Enter: çalıştır")))
-                                    .when(!on_answer && !on_command, |d| d.child(t!("Enter: aç")).child(t!("Ctrl+Enter: klasörde göster")).child(preview_hint.clone()))
-                                    .when(on_answer, |d| d.child(format!("Enter: {}", t!("Panoya kopyala"))))
-                                    .when(find_hint && !query.trim().is_empty(), |d| d.child(format!("Ctrl+F: {}", t!("Her yerde ara"))))
-                                    .child(t!("Esc: kapat")),
+                                    .when(on_command, |d| d.child(chip(t!("Enter: çalıştır").into())))
+                                    .when(!on_answer && !on_command, |d| {
+                                        d.child(chip(t!("Enter: aç").into()))
+                                            .child(chip(t!("Ctrl+Enter: klasörde göster").into()))
+                                            .child(chip(preview_hint.clone()))
+                                    })
+                                    .when(on_answer, |d| d.child(chip(format!("Enter: {}", t!("Panoya kopyala")).into())))
+                                    .when(find_hint && !query.trim().is_empty(), |d| d.child(chip(format!("Ctrl+F: {}", t!("Her yerde ara")).into())))
+                                    .child(div().flex_1())
+                                    .child(chip(t!("Esc: kapat").into())),
                             )
                         }),
                 )

@@ -14,7 +14,7 @@
 AppId={{2D2864DF-33AE-4C4B-B8FD-A355BEC5A691}
 AppName=EasyFiles
 AppVersion={#AppVersion}
-AppPublisher=Gelen Medya
+AppPublisher=ANVIL
 DefaultDirName={localappdata}\Programs\EasyFiles
 DefaultGroupName=EasyFiles
 DisableProgramGroupPage=yes

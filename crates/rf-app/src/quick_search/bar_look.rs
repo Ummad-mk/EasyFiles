@@ -40,7 +40,7 @@ pub fn place(work: [f32; 4], moved: [f32; 2]) -> (f32, f32, f32) {
 // ---------------------------------------------------------------------------------------------
 // The opening motion
 
-pub const OPEN_MS: f32 = 130.;
+pub const OPEN_MS: f32 = 220.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
@@ -52,8 +52,9 @@ pub fn opening(ms: f32) -> Option<Shape> {
     if ms >= OPEN_MS {
         return None;
     }
-    let remaining = (1. - ms.max(0.) / OPEN_MS).powi(3);
-    Some(Shape { dy: -6. * remaining, opacity: 1. - 0.12 * remaining })
+    let t = (ms.max(0.) / OPEN_MS).clamp(0., 1.);
+    let remaining = 1. - crate::op_hud::spring_crit(t);
+    Some(Shape { dy: -6. * remaining, opacity: 1. - 0.14 * remaining })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -109,27 +110,56 @@ pub fn fill(p: &Palette) -> Hsla {
 }
 
 pub fn shadow() -> Vec<BoxShadow> {
-    vec![BoxShadow::new(px(0.), px(8.), hsla(0., 0., 0., 0.32)).blur_radius(px(22.))]
+    vec![
+        BoxShadow::new(px(0.), px(16.), hsla(0., 0., 0., 0.42)).blur_radius(px(36.)),
+        BoxShadow::new(px(0.), px(2.), hsla(0., 0., 0., 0.24)).blur_radius(px(8.)),
+    ]
 }
 
 /// The tile behind a drawn icon (files and apps bring a picture of their own).
 pub fn tile(p: &Palette) -> Hsla {
-    p.text.opacity(0.06)
+    p.accent.opacity(0.10)
 }
 
 pub fn footer(shortcut: String, hints: Vec<SharedString>, p: &Palette) -> impl IntoElement {
     h_flex()
-        .h(px(FOOTER_H))
+        .h(px(FOOTER_H + 4.))
         .flex_shrink_0()
         .px_4()
-        .gap_3()
+        .gap_2()
         .items_center()
         .border_t_1()
         .border_color(p.divider)
+        .bg(p.text.opacity(0.025))
         .text_size(px(10.))
         .text_color(p.text_tertiary)
-        .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child(shortcut))
-        .children(hints)
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .px(px(6.))
+                        .py(px(1.5))
+                        .rounded(px(5.))
+                        .bg(p.text.opacity(0.07))
+                        .border_1()
+                        .border_color(p.text.opacity(0.10))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text_secondary)
+                        .child(shortcut),
+                ),
+        )
+        .children(hints.into_iter().map(|h| {
+            div()
+                .px(px(6.))
+                .py(px(1.5))
+                .rounded(px(5.))
+                .bg(p.text.opacity(0.05))
+                .text_color(p.text_secondary)
+                .child(h)
+        }))
 }
 
 pub fn card(shape: Option<Shape>, p: &Palette, content: AnyElement) -> Div {
@@ -139,7 +169,7 @@ pub fn card(shape: Option<Shape>, p: &Palette, content: AnyElement) -> Div {
         .overflow_hidden()
         .bg(fill(p))
         .border_1()
-        .border_color(p.border)
+        .border_color(p.accent.opacity(0.28))
         .shadow(shadow())
         .ml(px(MARGIN))
         .mt(px(MARGIN + shape.dy))

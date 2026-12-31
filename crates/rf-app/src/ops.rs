@@ -716,7 +716,11 @@ impl FolderView {
             return;
         }
         // a cut is drawn faded until it is pasted or the clipboard changes (issue 201); a copy ends an earlier cut's marks
-        crate::cut_marks::cutting((kind == Transfer::Move).then_some(paths.as_slice()));
+        let cut = kind == Transfer::Move;
+        crate::cut_marks::cutting(cut.then_some(paths.as_slice()));
+        let hud_kind = if cut { crate::op_hud::OpKind::Cut } else { crate::op_hud::OpKind::Copy };
+        let hud_sub = (paths.len() == 1).then(|| rf_core::history::display_name(&paths[0]));
+        crate::op_hud::notify(hud_kind, paths.len(), hud_sub, cx);
         cx.notify();
         // OpenClipboard can wait on other apps: never on the UI thread.
         rf_win::sta::run_clipboard(move |owner| match rf_win::clipboard::set_files(owner, &paths, kind) {
@@ -1037,6 +1041,7 @@ impl FolderView {
     }
 
     fn paste_now(&mut self, dir: PathBuf, origin: AnyWindowHandle, cx: &mut Context<Self>) {
+        crate::op_hud::notify(crate::op_hud::OpKind::Paste, 0, Some(rf_core::history::display_name(&dir)), cx);
         // GetClipboardData can block on a slow source app (delayed rendering).
         let (tx, rx) = oneshot::channel();
         let server = rf_win::ftp::is_remote(&dir);
