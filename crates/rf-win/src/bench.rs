@@ -63,7 +63,7 @@ pub enum AppKind {
 impl AppKind {
     pub fn name(self) -> &'static str {
         match self {
-            AppKind::EasyFiles => "easyfiles",
+            AppKind::EasyFiles => "EasyFiles",
             AppKind::Explorer => "File Explorer",
             AppKind::Files => "Files",
             AppKind::FilePilot => "File Pilot",

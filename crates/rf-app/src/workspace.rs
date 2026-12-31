@@ -19013,7 +19013,7 @@ fn window_title_for(custom_name: Option<&str>, active_folder_title: &str, hide_a
     let label = custom_name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or(active_folder_title);
     // The ending takes taskbar and Alt+Tab space and the icon already says which program it is, so it
     // can be left off entirely (issue 5661).
-    if hide_app_name { label.to_string() } else { format!("{label} - easyfiles") }
+    if hide_app_name { label.to_string() } else { format!("{label} - EasyFiles") }
 }
 
 #[cfg(test)]
@@ -19035,11 +19035,11 @@ mod named_session_tests {
 
     #[test]
     fn window_title_keeps_custom_tab_name_across_dual_pane_switches() {
-        assert_eq!(window_title_for(Some("test1"), "Downloads", false), "test1 - easyfiles");
-        assert_eq!(window_title_for(Some("test1"), "Documents", false), "test1 - easyfiles");
-        assert_eq!(window_title_for(Some("  test1  "), "Documents", false), "test1 - easyfiles");
-        assert_eq!(window_title_for(None, "Downloads", false), "Downloads - easyfiles");
-        assert_eq!(window_title_for(Some("   "), "Downloads", false), "Downloads - easyfiles");
+        assert_eq!(window_title_for(Some("test1"), "Downloads", false), "test1 - EasyFiles");
+        assert_eq!(window_title_for(Some("test1"), "Documents", false), "test1 - EasyFiles");
+        assert_eq!(window_title_for(Some("  test1  "), "Documents", false), "test1 - EasyFiles");
+        assert_eq!(window_title_for(None, "Downloads", false), "Downloads - EasyFiles");
+        assert_eq!(window_title_for(Some("   "), "Downloads", false), "Downloads - EasyFiles");
         // With the ending hidden (issue 5661) only the label is left, custom name or folder alike.
         assert_eq!(window_title_for(Some("test1"), "Downloads", true), "test1");
         assert_eq!(window_title_for(None, "Downloads", true), "Downloads");
