@@ -88,23 +88,24 @@ pub(crate) fn settle(cx: &mut App, switcher_preview: bool) {
         Next::StayInBackground => {
             log_gpu("gpu: last window closed, staying in the tray");
             crate::activate_main_services(cx);
+            #[cfg(windows)]
+            rf_win::indexer::set_app_idle(true);
             let s = cx.global::<crate::settings::Settings>().clone();
             s.save_in_background(|_| {});
-            // The pages the last window's folder, pictures and image cache filled stay in the working set until Windows is short of
-            // memory, so the tray process idled at that window's peak instead of the small figure it promises (the same cause as
-            // DirectLook's issue 440). With no window opened again for a while they go back; the 20 s is DirectLook's.
+            // Release idle caches and compact the heap quickly once no window is open so the tray
+            // process doesn't sit at the last window's peak working set.
             cx.spawn(async move |cx| {
-                cx.background_executor().timer(std::time::Duration::from_secs(20)).await;
+                cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
                 let still_idle = cx.update(|cx| !crate::workspace::any_main_window(cx) && !crate::quick_search::window_open(cx));
                 if still_idle {
-                    log_gpu("gpu: 20 s in the tray, before the working set trim");
+                    log_gpu("gpu: 5 s in the tray, before the working set trim");
                     cx.background_executor()
                         .spawn(async {
-                            crate::image_cache::drop_shared_thumbs();
+                            crate::image_cache::drop_all_idle_caches();
                             rf_win::memory::trim_working_set()
                         })
                         .await;
-                    log_gpu("gpu: 20 s in the tray, after the working set trim");
+                    log_gpu("gpu: 5 s in the tray, after the working set trim");
                 }
             })
             .detach();

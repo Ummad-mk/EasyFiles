@@ -869,13 +869,26 @@ pub(crate) fn activate_main_services(cx: &mut App) {
         state_api::apply(s.state_api, cx);
     }
     // Win+E for the default file manager (issue 44: Windows' newer Win+E skips the registry)
-    // the folder organizer's watchers (only if a rule runs by itself); not in helper processes
-    organizer::init(cx);
-    // Ferry (off until the user turns it on): only the main process listens
-    ferry::init(cx);
-    cx.background_spawn(async { crate::admin_helper::check_version() }).detach();
-    #[cfg(windows)]
-    cx.background_spawn(async { ctx_menu::find_bridge() }).detach();
+    // Defer non-critical background services until after the first window opens.
+    let defer_services = cx.background_executor().timer(std::time::Duration::from_millis(800));
+    cx.spawn(async move |cx| {
+        defer_services.await;
+        let _ = cx.update(|cx| {
+            organizer::init(cx);
+            ferry::init(cx);
+        });
+    })
+    .detach();
+    // Defer non-critical background checks slightly so cold window startup and initial folder
+    // listing don't compete for CPU and disk I/O.
+    let after_open = cx.background_executor().timer(std::time::Duration::from_millis(800));
+    cx.background_spawn(async move {
+        after_open.await;
+        crate::admin_helper::check_version();
+        #[cfg(windows)]
+        ctx_menu::find_bridge();
+    })
+    .detach();
     // (once the sign-in is over; never from a test copy, whose settings are not the user's)
     #[cfg(windows)]
     if std::env::var_os("EASYFILES_CONFIG_DIR").is_none() && std::env::var_os("EASYFILES_MULTI_INSTANCE").is_none() {
@@ -908,6 +921,8 @@ fn open_main_window_handle(
         rf_win::glass::warm();
     }
     activate_main_services(cx);
+    #[cfg(windows)]
+    rf_win::indexer::set_app_idle(false);
     #[cfg(windows)]
     if !background::side_process() && !background::one_shot() {
         hyperdrive::apply(cx.global::<settings::Settings>().hyperdrive_enabled, cx);
@@ -1472,7 +1487,7 @@ fn unknown_option(arg: &str, there: impl Fn(&std::path::Path) -> bool) -> bool {
 fn tell_unknown_option(arg: &str) {
     if !state_api::write_out(&format!("unknown option: {arg}")) {
         crate::i18n::set(settings::Settings::load_readonly().map_or(crate::i18n::Lang::System, |s| s.language));
-        rf_win::single_instance::notice("easyfiles", &format!("{} {arg}", t!("Bilinmeyen seçenek:")));
+        rf_win::single_instance::notice("EasyFiles", &format!("{} {arg}", t!("Bilinmeyen seçenek:")));
     }
 }
 
@@ -2072,7 +2087,7 @@ pub fn main() {
             if !background_start && !no_window {
                 crate::i18n::set(settings::Settings::load().language);
                 rf_win::single_instance::notice(
-                    "easyfiles",
+                    "EasyFiles",
                     t!("easyfiles zaten yönetici olarak çalışıyor ve normal açılan bir easyfiles ona ulaşamıyor. O pencereyi kullanın ya da onu kapatıp easyfiles'ı yeniden açın."),
                 );
             }
@@ -2218,6 +2233,10 @@ pub fn main() {
             s
         });
         start_mark("settings loaded");
+        #[cfg(windows)]
+        if !dock && !background::side_process() && !background::one_shot() && pick.is_none() && !bar_preview && !snip_only {
+            clip_panel::sync(cx);
+        }
         // (an update may have written the shortcuts again: the chosen icon goes back on them)
         if !dock {
             app_icon::reapply(cx.global::<settings::Settings>().app_icon.clone());

@@ -19,11 +19,9 @@ const CHUNK: usize = 4 << 20;
 /// Writes past the cache must start on a sector and cover whole sectors; 4 KB is a whole number
 /// of 512-byte and 4 KB sectors (a disk with bigger sectors is written through the cache).
 const SECTOR: usize = 4096;
-/// A file smaller than this fits into its NTFS file record, so written through the cache it leaves no block of its own to write
-/// back. Past the cache it took a whole sector, and the cut to its length after it. Measured 2026-12-26: 10,000 files under 600 bytes 4.1 s
-/// past the cache, 3.8 s through it, the disk quiet within 3 s either way. Files of 1 to 4 KB gained as much, but
-/// the disk was then busy for 20 s more, so they stay past the cache.
-const IN_RECORD: u64 = 700;
+/// Small files go through the Windows cache so extracting 10,000 small files doesn't trigger
+/// 10,000 unbuffered 4 KB sector writes and truncations. Only larger files bypass the cache.
+const IN_RECORD: u64 = 256 << 10;
 
 /// An extracted file being written: through the cache or past it.
 // (other platforms only ever make `Cached`)
@@ -42,15 +40,16 @@ impl Out {
             use std::os::windows::fs::OpenOptionsExt;
             const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
             let file = OpenOptions::new().write(true).create_new(true).custom_flags(FILE_FLAG_NO_BUFFERING).open(path)?;
-            if sector_size(&file).is_some_and(|s| s <= SECTOR as u32) {
+            if cached_sector_size(path, &file).is_some_and(|s| s <= SECTOR as u32) {
                 return Ok(Out::Direct(Direct::new(file, size)));
             }
             // sectors over 4 KB, or unknown: the file we just made, opened again through the cache
             let cached = OpenOptions::new().write(true).open(path)?;
-            return Ok(Out::Cached(BufWriter::with_capacity(buffer, cached)));
+            let cap = usize::try_from(size).unwrap_or(buffer).clamp(SECTOR.min(buffer), buffer);
+            return Ok(Out::Cached(BufWriter::with_capacity(cap, cached)));
         }
         let _ = direct;
-        let buffer = if size < IN_RECORD { SECTOR } else { buffer };
+        let buffer = usize::try_from(size).unwrap_or(buffer).clamp(SECTOR.min(buffer), buffer);
         Ok(Out::Cached(BufWriter::with_capacity(buffer, OpenOptions::new().write(true).create_new(true).open(path)?)))
     }
 
@@ -156,6 +155,32 @@ impl Write for Direct {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// Cached per-volume sector size so extracting 10,000 files doesn't call `GetFileInformationByHandleEx` 10,000 times.
+#[cfg(windows)]
+fn cached_sector_size(path: &Path, f: &File) -> Option<u32> {
+    use std::collections::HashMap;
+    use std::path::{Component, Prefix};
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<u8, Option<u32>>>> = OnceLock::new();
+    let letter = std::path::absolute(path).ok().and_then(|full| match full.components().next()? {
+        Component::Prefix(p) => match p.kind() {
+            Prefix::Disk(l) | Prefix::VerbatimDisk(l) => Some(l.to_ascii_uppercase()),
+            _ => None,
+        },
+        _ => None,
+    });
+    let Some(letter) = letter else { return sector_size(f) };
+    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(&cached) = map.lock().ok()?.get(&letter) {
+        return cached;
+    }
+    let measured = sector_size(f);
+    if let Ok(mut g) = map.lock() {
+        g.insert(letter, measured);
+    }
+    measured
 }
 
 /// The sector size writes past the cache have to respect, when Windows tells it.
@@ -276,16 +301,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// The smallest files go through the cache, and one that only said it was small still comes out whole.
+    /// Small files go through the cache, and one that only said it was small still comes out whole.
     #[cfg(windows)]
     #[test]
     fn a_file_that_fits_its_record_goes_through_the_cache() {
         let d = tmp("record");
         let at = |name: &str, said: u64| Out::create_new(&d.join(name), said, true, 1 << 20).unwrap();
         assert!(matches!(at("0", 0), Out::Cached(_)));
-        assert!(matches!(at("699", IN_RECORD - 1), Out::Cached(_)));
+        assert!(matches!(at("small", IN_RECORD - 1), Out::Cached(_)));
         assert!(matches!(at("unknown", u64::MAX), Out::Direct(_)));
-        assert!(matches!(at("700", IN_RECORD), Out::Direct(_)));
+        assert!(matches!(at("large", IN_RECORD), Out::Direct(_)));
         let mut o = at("liar", 5);
         o.write_all(&vec![7u8; 100_000]).unwrap();
         drop(o.finish().unwrap());

@@ -221,14 +221,42 @@ pub(crate) fn is_reparse(m: &std::fs::Metadata) -> bool {
 struct HasLink;
 
 impl Plan {
-    /// Plans one top-level source; on a link inside it, nothing of it is kept and it goes to
+/// Plans one top-level source; on a link inside it, nothing of it is kept and it goes to
     /// the shell whole. `name`: the one it arrives under, when that is not its own.
-    fn top(&mut self, src: &Path, dest_dir: &Path, rename: bool, name: Option<&std::ffi::OsStr>) {
+    fn top_with_dest(
+        &mut self,
+        src: &Path,
+        dest_dir: &Path,
+        rename: bool,
+        name: Option<&std::ffi::OsStr>,
+        dest_names: Option<&HashSet<String>>,
+        src_attrs: Option<&HashMap<String, (bool, bool)>>,
+    ) {
         let Some(name) = name.or(src.file_name()) else {
             self.whole.push(src.to_path_buf());
             return;
         };
         let dst = dest_dir.join(name);
+        let dst_absent = dest_names.is_some_and(|names| !names.contains(&name.to_string_lossy().to_lowercase()));
+        // Fast path for batch same-drive file renames: use the single directory listing when available
+        // to avoid 10,000 per-file symlink_metadata syscalls.
+        if rename && dst_absent
+            && let Some(attrs) = src_attrs
+            && let Some(&(is_dir, is_reparse_pt)) = src.file_name().and_then(|n| attrs.get(&n.to_string_lossy().to_lowercase()))
+        {
+            if is_reparse_pt || (is_dir && inside(dest_dir, src)) {
+                self.whole.push(src.to_path_buf());
+                return;
+            }
+            if !is_dir {
+                if !self.taken.contains(&key(&dst)) {
+                    self.taken.insert(key(&dst));
+                    self.jobs.push(Job { src: src.into(), dst: dst.clone(), size: RENAME_WEIGHT, op: Op::Rename, replace: false, resume: false });
+                    self.undo.push((src.into(), dst));
+                    return;
+                }
+            }
+        }
         let meta = match std::fs::symlink_metadata(exact(src)) {
             Ok(m) if !is_reparse(&m) => m,
             _ => {
@@ -242,7 +270,7 @@ impl Plan {
             return;
         }
         let mut sub = Plan { taken: std::mem::take(&mut self.taken), ..Default::default() };
-        match sub.visit(src, &dst, &meta, rename) {
+        match sub.visit_known_state(src, &dst, &meta, rename, None, dst_absent) {
             Ok(()) => {
                 self.taken = std::mem::take(&mut sub.taken);
                 self.dirs.extend(sub.dirs);
@@ -273,6 +301,10 @@ impl Plan {
 
     /// [`Plan::visit`] with what a merge's listings said of `dst`: its metadata, and whether it is `src` itself.
     fn visit_known(&mut self, src: &Path, dst: &Path, meta: &std::fs::Metadata, rename: bool, known: Option<(std::fs::Metadata, bool)>) -> Result<(), HasLink> {
+        self.visit_known_state(src, dst, meta, rename, known, false)
+    }
+
+    fn visit_known_state(&mut self, src: &Path, dst: &Path, meta: &std::fs::Metadata, rename: bool, known: Option<(std::fs::Metadata, bool)>, dst_absent: bool) -> Result<(), HasLink> {
         // already planned by another source of this transfer (same name from two folders)
         if self.taken.contains(&key(dst)) {
             let free = self.free_name(dst, meta.is_dir());
@@ -280,6 +312,7 @@ impl Plan {
         }
         let (there, same) = match known {
             Some((d, same)) => (Some(d), same),
+            None if dst_absent => (None, false),
             None => {
                 let there = std::fs::symlink_metadata(exact(dst)).ok();
                 let same = there.is_some() && same_file(src, dst);
@@ -476,8 +509,45 @@ fn check_tree(dir: &Path) -> Result<(), HasLink> {
 /// Plans `sources` into `dest_dir`: what goes where, and what clashes.
 fn plan(sources: &[PathBuf], dest_dir: &Path, rename: bool, names: &Names) -> Plan {
     let mut p = Plan::default();
+    // For batch same-drive renames, read destination names once instead of doing 10k per-file
+    // symlink_metadata/same_file probes.
+    let dest_names: Option<HashSet<String>> = if rename && sources.len() >= 16 {
+        let mut set = HashSet::new();
+        let res = crate::search::for_each_raw(dest_dir, |w| {
+            let c = &w.cFileName;
+            if c[0] == b'.' as u16 && (c[1] == 0 || (c[1] == b'.' as u16 && c[2] == 0)) {
+                return;
+            }
+            set.insert(crate::wide::from_wide(c).to_lowercase());
+        });
+        res.ok().map(|_| set)
+    } else {
+        None
+    };
+    // When all batch rename sources share one parent folder, read their attributes in one pass too.
+    let src_attrs: Option<HashMap<String, (bool, bool)>> = if rename && sources.len() >= 16 {
+        let parent = sources[0].parent();
+        if let Some(parent) = parent.filter(|par| sources.iter().all(|s| s.parent() == Some(par))) {
+            let mut map = HashMap::new();
+            const DIR: u32 = windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY.0;
+            const REPARSE: u32 = windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT.0;
+            let res = crate::search::for_each_raw(parent, |w| {
+                let c = &w.cFileName;
+                if c[0] == b'.' as u16 && (c[1] == 0 || (c[1] == b'.' as u16 && c[2] == 0)) {
+                    return;
+                }
+                let a = w.dwFileAttributes;
+                map.insert(crate::wide::from_wide(c).to_lowercase(), (a & DIR != 0, a & REPARSE != 0));
+            });
+            res.ok().map(|_| map)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     for s in sources {
-        p.top(s, dest_dir, rename, names.get(s).map(|n| n.as_os_str()));
+        p.top_with_dest(s, dest_dir, rename, names.get(s).map(|n| n.as_os_str()), dest_names.as_ref(), src_attrs.as_ref());
     }
     p
 }
@@ -525,7 +595,9 @@ struct Run<'a> {
     cancel: AtomicI32,
     /// Speed limit clock: (since, bytes counted since then).
     clock: Mutex<(Instant, u64)>,
-    last_report: Mutex<Instant>,
+    /// Start instant and last throttled progress report time (ms since `born`), lock-free.
+    born: Instant,
+    last_report_ms: AtomicU64,
 }
 
 impl Run<'_> {
@@ -563,10 +635,11 @@ impl Run<'_> {
                 std::thread::sleep(wait.min(Duration::from_millis(500)));
             }
         }
-        let mut last = self.last_report.lock().unwrap();
-        if last.elapsed() >= Duration::from_millis(50) {
-            *last = Instant::now();
-            drop(last);
+        let now_ms = self.born.elapsed().as_millis() as u64;
+        let prev = self.last_report_ms.load(Ordering::Relaxed);
+        if now_ms.saturating_sub(prev) >= 50
+            && self.last_report_ms.compare_exchange(prev, now_ms, Ordering::Relaxed, Ordering::Relaxed).is_ok()
+        {
             self.report(name);
         }
     }
@@ -622,8 +695,221 @@ fn copies_restartably(journal: bool, size: u64, src: &Path, dst: &Path) -> bool 
     journal && size >= RESTARTABLE_MIN && !crate::drives::is_network_path(src) && !crate::drives::is_network_path(dst) && !past_cache(size, src, dst)
 }
 
+/// A file of at least this size takes the unbuffered sequential fast path when not restartable.
+const DIRECT_COPY_MIN: u64 = 64 << 20;
+/// Two alternating aligned buffers for overlapped read-ahead / write-behind on large copies.
+const DIRECT_BUF: usize = 4 << 20;
+const DIRECT_ALIGN: usize = 4096;
+
+/// Returns true when `src` has only the default unnamed data stream (`::$DATA`).
+/// Any file with alternate data streams (such as `Zone.Identifier`) falls back to `CopyFile2`.
+fn only_default_stream(src: &Path) -> bool {
+    use windows::Win32::Storage::FileSystem::{FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard, WIN32_FIND_STREAM_DATA};
+    let s = long_path(src);
+    let mut data = WIN32_FIND_STREAM_DATA::default();
+    let Ok(h) = (unsafe { FindFirstStreamW(PCWSTR(s.as_ptr()), FindStreamInfoStandard, (&raw mut data).cast(), Some(0)) }) else {
+        return false;
+    };
+    let name_len = data.cStreamName.iter().position(|&c| c == 0).unwrap_or(data.cStreamName.len());
+    let first = String::from_utf16_lossy(&data.cStreamName[..name_len]);
+    let has_extra = first != "::$DATA" || unsafe { FindNextStreamW(h, (&raw mut data).cast()) }.is_ok();
+    let _ = unsafe { FindClose(h) };
+    !has_extra
+}
+
+/// Sector-aligned heap buffer for `FILE_FLAG_NO_BUFFERING` I/O.
+struct AlignedBuf {
+    raw: Vec<u8>,
+    off: usize,
+}
+
+impl AlignedBuf {
+    fn new(cap: usize) -> Self {
+        let cap = cap.next_multiple_of(DIRECT_ALIGN);
+        let raw = vec![0u8; cap + DIRECT_ALIGN];
+        let off = raw.as_ptr().align_offset(DIRECT_ALIGN);
+        Self { raw, off }
+    }
+    fn as_mut_slice(&mut self, len: usize) -> &mut [u8] {
+        &mut self.raw[self.off..self.off + len]
+    }
+    fn as_slice(&self, len: usize) -> &[u8] {
+        &self.raw[self.off..self.off + len]
+    }
+}
+
+/// RAII wrapper for a Win32 `HANDLE`.
+struct OwnedHandle(windows::Win32::Foundation::HANDLE);
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
+/// Direct unbuffered double-buffered copy for large single-stream files on SSD/NVMe.
+/// Avoids opening a second `hold_source` handle (the single read handle already denies delete/rename
+/// via `FILE_SHARE_READ | FILE_SHARE_WRITE`) and avoids stalling in the Windows file cache.
+/// Returns `None` when the file should fall back to `CopyFile2` (compressed, encrypted, ADS, etc.).
+fn try_copy_file_direct(src: &Path, dst: &Path, size: u64, run: &Run) -> Option<windows::core::Result<()>> {
+    use windows::Win32::Foundation::{ERROR_IO_PENDING, FILETIME, GetLastError, INVALID_HANDLE_VALUE};
+    use windows::Win32::Storage::FileSystem::{
+        CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_ENCRYPTED, FILE_ATTRIBUTE_NORMAL,
+        FILE_END_OF_FILE_INFO, FILE_FLAG_NO_BUFFERING, FILE_FLAG_OVERLAPPED, FILE_FLAG_SEQUENTIAL_SCAN,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, FileEndOfFileInfo, GetFileAttributesW, GetFileTime,
+        OPEN_EXISTING, ReadFile, SetFileAttributesW, SetFileInformationByHandle, SetFileTime, WriteFile,
+    };
+    use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+    use windows::Win32::System::Threading::CreateEventW;
+
+    let s = long_path(src);
+    let attrs = unsafe { GetFileAttributesW(PCWSTR(s.as_ptr())) };
+    if attrs == u32::MAX || attrs & (FILE_ATTRIBUTE_COMPRESSED.0 | FILE_ATTRIBUTE_ENCRYPTED.0 | FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
+        return None;
+    }
+    if !only_default_stream(src) {
+        return None;
+    }
+    let src_h = unsafe {
+        CreateFileW(
+            PCWSTR(s.as_ptr()),
+            0x8000_0000, // GENERIC_READ
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN | FILE_FLAG_OVERLAPPED,
+            None,
+        )
+    }.ok()?;
+    if src_h == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let src_h = OwnedHandle(src_h);
+
+    let d = long_path(dst);
+    let dst_h = unsafe {
+        CreateFileW(
+            PCWSTR(d.as_ptr()),
+            0x4000_0000, // GENERIC_WRITE
+            FILE_SHARE_READ,
+            None,
+            CREATE_NEW,
+            FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED | FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+    };
+    let dst_h = match dst_h {
+        Ok(h) if h != INVALID_HANDLE_VALUE => OwnedHandle(h),
+        _ => return None,
+    };
+
+    // Pre-allocate full rounded size so NTFS allocates contiguous extents up front.
+    let aligned_total = size.next_multiple_of(DIRECT_ALIGN as u64);
+    let eof_alloc = FILE_END_OF_FILE_INFO { EndOfFile: aligned_total as i64 };
+    if unsafe { SetFileInformationByHandle(dst_h.0, FileEndOfFileInfo, (&raw const eof_alloc).cast(), std::mem::size_of::<FILE_END_OF_FILE_INFO>() as u32) }.is_err() {
+        drop(dst_h);
+        let _ = std::fs::remove_file(exact(dst));
+        return None;
+    }
+
+    let (Ok(ev_r), Ok(ev_w)) = (unsafe { CreateEventW(None, true, false, None) }, unsafe { CreateEventW(None, true, false, None) }) else {
+        drop(dst_h);
+        let _ = std::fs::remove_file(exact(dst));
+        return None;
+    };
+    let (ev_r, ev_w) = (OwnedHandle(ev_r), OwnedHandle(ev_w));
+
+    let mut bufs = [AlignedBuf::new(DIRECT_BUF), AlignedBuf::new(DIRECT_BUF)];
+    let mut read_off = 0u64;
+    let mut sent = 0u64;
+    let mut cur = 0usize;
+    let mut write_pending: Option<(OVERLAPPED, usize, u64)> = None;
+
+    let set_ov = |ov: &mut OVERLAPPED, off: u64, ev: windows::Win32::Foundation::HANDLE| {
+        *ov = OVERLAPPED::default();
+        ov.Anonymous.Anonymous.Offset = off as u32;
+        ov.Anonymous.Anonymous.OffsetHigh = (off >> 32) as u32;
+        ov.hEvent = ev;
+    };
+
+    let finish_write = |pending: Option<(OVERLAPPED, usize, u64)>, sent: &mut u64| -> windows::core::Result<()> {
+        if let Some((ov, _idx, chunk_real)) = pending {
+            let mut wrote = 0u32;
+            unsafe { GetOverlappedResult(dst_h.0, &ov, &mut wrote, true) }?;
+            *sent += chunk_real;
+            run.add(chunk_real, None);
+        }
+        Ok(())
+    };
+
+    let result: windows::core::Result<()> = (|| {
+        while read_off < size {
+            if run.cancelled() {
+                return Err(windows::core::Error::from_hresult(windows::core::HRESULT(0x8007_04C7u32 as i32))); // ERROR_CANCELLED
+            }
+            let chunk_real = (size - read_off).min(DIRECT_BUF as u64);
+            let chunk_aligned = chunk_real.next_multiple_of(DIRECT_ALIGN as u64) as usize;
+            let mut ov_r = OVERLAPPED::default();
+            set_ov(&mut ov_r, read_off, ev_r.0);
+            let r = unsafe { ReadFile(src_h.0, Some(bufs[cur].as_mut_slice(chunk_aligned)), None, Some(&mut ov_r)) };
+            if r.is_err() && unsafe { GetLastError() } != ERROR_IO_PENDING {
+                r?;
+            }
+            let mut got = 0u32;
+            unsafe { GetOverlappedResult(src_h.0, &ov_r, &mut got, true) }?;
+            if (got as u64) < chunk_real {
+                return Err(windows::core::Error::from_hresult(windows::core::HRESULT(0x8007_0026u32 as i32))); // ERROR_HANDLE_EOF
+            }
+
+            // Wait for the previous overlapped write before reusing its buffer.
+            finish_write(write_pending.take(), &mut sent)?;
+
+            let mut ov_w = OVERLAPPED::default();
+            set_ov(&mut ov_w, read_off, ev_w.0);
+            let w = unsafe { WriteFile(dst_h.0, Some(bufs[cur].as_slice(chunk_aligned)), None, Some(&mut ov_w)) };
+            if w.is_err() && unsafe { GetLastError() } != ERROR_IO_PENDING {
+                w?;
+            }
+            write_pending = Some((ov_w, cur, chunk_real));
+            read_off += chunk_real;
+            cur ^= 1;
+        }
+        finish_write(write_pending.take(), &mut sent)?;
+        // Trim padding back to the exact file length.
+        let eof_exact = FILE_END_OF_FILE_INFO { EndOfFile: size as i64 };
+        unsafe { SetFileInformationByHandle(dst_h.0, FileEndOfFileInfo, (&raw const eof_exact).cast(), std::mem::size_of::<FILE_END_OF_FILE_INFO>() as u32) }?;
+        let (mut ct, mut at, mut mt) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
+        if unsafe { GetFileTime(src_h.0, Some(&mut ct), Some(&mut at), Some(&mut mt)) }.is_ok() {
+            let _ = unsafe { SetFileTime(dst_h.0, Some(&ct), Some(&at), Some(&mt)) };
+        }
+        Ok(())
+    })();
+
+    drop(ev_w);
+    drop(ev_r);
+    drop(dst_h);
+    drop(src_h);
+
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(exact(dst));
+        // If cancelled, surface cancellation directly; otherwise fall back to CopyFile2.
+        return if run.cancelled() { Some(Err(e)) } else { None };
+    }
+    let _ = unsafe { SetFileAttributesW(PCWSTR(d.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(attrs)) };
+    Some(Ok(()))
+}
+
 /// `restart`: carry on a restartable copy into an existing partial `dst`.
 fn copy_file(src: &Path, dst: &Path, size: u64, run: &Run, restart: bool) -> windows::core::Result<()> {
+    let restartable = copies_restartably(run.restartable, size, src, dst);
+    let both_ssd = size >= DIRECT_COPY_MIN
+        && !restart
+        && !restartable
+        && [src, dst].iter().all(|p| crate::drives::seek_penalty(p) == Some(false));
+    if both_ssd {
+        if let Some(r) = try_copy_file_direct(src, dst, size, run) {
+            return r;
+        }
+    }
     // (let go when this returns: a move deletes the source after it). Only a file big enough to take a while is held: the second
     // handle more than doubled the time of each small file (10,000 files of 4 KB to another NVMe: 2.46 s held, 1.03 s not),
     // most likely because CopyFile2 then can't take its oplock on the source, and a file copied in well
@@ -634,7 +920,6 @@ fn copy_file(src: &Path, dst: &Path, size: u64, run: &Run, restart: bool) -> win
     if past_cache(size, src, dst) {
         flags |= COPY_FILE_NO_BUFFERING.0;
     }
-    let restartable = copies_restartably(run.restartable, size, src, dst);
     if restartable {
         flags |= COPY_FILE_RESTARTABLE.0;
     }
@@ -998,26 +1283,42 @@ fn run_jobs_with_mkdir(
         done: AtomicU64::new(0),
         cancel: AtomicI32::new(0),
         clock: Mutex::new((Instant::now(), 0)),
-        last_report: Mutex::new(Instant::now() - Duration::from_secs(1)),
+        born: Instant::now(),
+        last_report_ms: AtomicU64::new(0),
     };
     let next = AtomicUsize::new(0);
     let failed = Mutex::new(Vec::new());
-    let done = Mutex::new(Vec::new());
+    let done_flags: Vec<std::sync::atomic::AtomicBool> = (0..jobs.len()).map(|_| std::sync::atomic::AtomicBool::new(false)).collect();
+    // Renaming thousands of files into the same NTFS directory contends on its B-tree lock;
+    // capping fan-out reduces contention.
+    let all_renames = !jobs.is_empty() && jobs.iter().all(|j| j.op == Op::Rename);
+    let single_dest = all_renames && {
+        let first = jobs[0].dst.parent();
+        first.is_some() && jobs.iter().all(|j| j.dst.parent() == first)
+    };
+    let workers = if single_dest { threads.min(4) } else { threads }.clamp(1, jobs.len().max(1));
     std::thread::scope(|s| {
-        for _ in 0..threads.clamp(1, jobs.len().max(1)) {
+        for _ in 0..workers {
             s.spawn(|| {
+                let mut jr_buf: Vec<usize> = Vec::with_capacity(64);
                 loop {
                     run.wait_if_paused();
                     if run.cancelled() {
-                        return;
+                        break;
                     }
                     let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(j) = jobs.get(i) else { return };
+                    let Some(j) = jobs.get(i) else { break };
                     match run_job(j, &run) {
                         Ok(()) => {
-                            done.lock().unwrap().push(i);
-                            if let Some((jr, ix)) = &journal {
-                                jr.done(ix[i]);
+                            done_flags[i].store(true, Ordering::Release);
+                            if let Some((_, ix)) = &journal {
+                                jr_buf.push(ix[i]);
+                                if jr_buf.len() >= 64 {
+                                    if let Some((jr, _)) = &journal {
+                                        jr.done_batch(&jr_buf);
+                                    }
+                                    jr_buf.clear();
+                                }
                             }
                         }
                         Err(e) => {
@@ -1027,6 +1328,9 @@ fn run_jobs_with_mkdir(
                             }
                         }
                     }
+                }
+                if !jr_buf.is_empty() && let Some((jr, _)) = &journal {
+                    jr.done_batch(&jr_buf);
                 }
             });
         }
@@ -1052,7 +1356,7 @@ fn run_jobs_with_mkdir(
         .into_iter()
         .map(|i| (jobs[i].src.clone(), jobs[i].dst.clone()))
         .collect();
-    let done_indices = done.into_inner().unwrap();
+    let done_indices: Vec<usize> = done_flags.iter().enumerate().filter_map(|(i, f)| f.load(Ordering::Acquire).then_some(i)).collect();
     let done_pairs: HashSet<(&Path, &Path)> = done_indices.iter().map(|&i| (jobs[i].src.as_path(), jobs[i].dst.as_path())).collect();
     let job_pairs: HashSet<(&Path, &Path)> = jobs.iter().map(|j| (j.src.as_path(), j.dst.as_path())).collect();
     let undo: Vec<(PathBuf, PathBuf)> = p
@@ -1387,9 +1691,18 @@ struct Jr {
 }
 
 impl Jr {
+    #[cfg(test)]
     fn done(&self, index: usize) {
+        self.done_batch(&[index]);
+    }
+    fn done_batch(&self, indices: &[usize]) {
+        if indices.is_empty() {
+            return;
+        }
         let mut g = self.w.lock().unwrap();
-        let _ = g.0.record(&["F", &index.to_string()]);
+        for &index in indices {
+            let _ = g.0.record(&["F", &index.to_string()]);
+        }
         if g.1.elapsed() >= JOURNAL_SYNC {
             let _ = g.0.sync();
             g.1 = Instant::now();

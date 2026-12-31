@@ -29,9 +29,16 @@ fn dir_attr(m: &std::fs::Metadata) -> bool {
     m.file_attributes() & windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY.0 != 0
 }
 
-/// Removes a file, clearing the read-only attribute if that is what stops it.
-fn remove_file(p: &Path) -> std::io::Result<()> {
+/// Removes a file, clearing the read-only attribute only when needed (or immediately when already known).
+fn remove_file_known(p: &Path, known_readonly: bool) -> std::io::Result<()> {
     let p = &*exact(p);
+    if known_readonly {
+        let mut perm = std::fs::symlink_metadata(p)?.permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        let _ = std::fs::set_permissions(p, perm);
+        return std::fs::remove_file(p);
+    }
     match std::fs::remove_file(p) {
         Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
             let mut perm = std::fs::symlink_metadata(p)?.permissions();
@@ -45,6 +52,10 @@ fn remove_file(p: &Path) -> std::io::Result<()> {
         }
         r => r,
     }
+}
+
+fn remove_file(p: &Path) -> std::io::Result<()> {
+    remove_file_known(p, false)
 }
 
 /// A folder entry: links / junctions to folders are removed with `remove_dir` (the link only).
@@ -63,12 +74,11 @@ fn remove_link_or_dir(p: &Path) -> std::io::Result<()> {
     })
 }
 
-/// Walks `root` without following links: files (including links to files), folder links,
-/// and real folders in walk order (parents before children).
-/// Lists all under `root`. Pause and Cancel count here too, and the card names the folder being read (issue 6814: on a busy hard disk
-/// the list took minutes, with neither); after a cancel the list is not whole.
+/// Walks `root` without following links using `FindFirstFileExW` (`FIND_FIRST_EX_LARGE_FETCH`) so
+/// per-file attributes come straight from the directory listing with no extra `metadata()` syscalls.
+/// Pause and Cancel count here too, and the card names the folder being read (issue 6814).
 fn walk(
-    root: &Path, files: &mut Vec<PathBuf>, links: &mut Vec<PathBuf>, dirs: &mut Vec<PathBuf>,
+    root: &Path, files: &mut Vec<(PathBuf, bool)>, links: &mut Vec<PathBuf>, dirs: &mut Vec<PathBuf>,
     tracker: &Tracker, found: &mut impl FnMut(&Path),
 ) -> std::io::Result<()> {
     let mut stack = vec![root.to_path_buf()];
@@ -76,22 +86,33 @@ fn walk(
         if tracker.stopped() {
             return Ok(());
         }
-        for e in std::fs::read_dir(exact(&d))? {
-            // A single folder may have thousands of files and no subfolders to check (#6814).
-            if tracker.stopped() {
-                return Ok(());
+        let mut stopped = false;
+        let res = crate::search::for_each_raw(&d, |w| {
+            if stopped || tracker.stopped() {
+                stopped = true;
+                return;
             }
-            let e = e?;
-            let m = e.metadata()?;
-            let p = d.join(e.file_name());
+            let c = &w.cFileName;
+            if c[0] == b'.' as u16 && (c[1] == 0 || (c[1] == b'.' as u16 && c[2] == 0)) {
+                return;
+            }
+            let name = crate::wide::from_wide(c);
+            let p = d.join(name);
+            let a = w.dwFileAttributes;
+            const REPARSE: u32 = windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT.0;
+            const DIR: u32 = windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY.0;
+            const RO: u32 = windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_READONLY.0;
             found(&d);
-            if is_reparse(&m) {
-                if dir_attr(&m) { links.push(p) } else { files.push(p) }
-            } else if m.is_dir() {
+            if a & REPARSE != 0 {
+                if a & DIR != 0 { links.push(p) } else { files.push((p, a & RO != 0)) }
+            } else if a & DIR != 0 {
                 stack.push(p);
             } else {
-                files.push(p);
+                files.push((p, a & RO != 0));
             }
+        });
+        if let Err(code) = res {
+            return Err(std::io::Error::from_raw_os_error(code as i32));
         }
         dirs.push(d);
     }
@@ -151,7 +172,7 @@ pub(crate) fn remove_verified_until(files: &[PathBuf], dirs: &[PathBuf], stopped
 }
 
 fn delete_inner(paths: &[PathBuf], tracker: Arc<Tracker>, threads: usize, shell_fallback: bool) -> anyhow::Result<bool> {
-    let mut files = Vec::new();
+    let mut files: Vec<(PathBuf, bool)> = Vec::new();
     let mut links = Vec::new();
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut to_shell = Vec::new();
@@ -180,8 +201,9 @@ fn delete_inner(paths: &[PathBuf], tracker: Arc<Tracker>, threads: usize, shell_
             }
         };
         found(p);
+        let ro = m.permissions().readonly();
         if is_reparse(&m) {
-            if dir_attr(&m) { links.push(p.clone()) } else { files.push(p.clone()) }
+            if dir_attr(&m) { links.push(p.clone()) } else { files.push((p.clone(), ro)) }
         } else if m.is_dir() {
             let (mut f, mut l, mut d) = (Vec::new(), Vec::new(), Vec::new());
             let listed = walk(p, &mut f, &mut l, &mut d, &tracker, &mut found);
@@ -197,7 +219,7 @@ fn delete_inner(paths: &[PathBuf], tracker: Arc<Tracker>, threads: usize, shell_
             links.extend(l);
             dirs.extend(d);
         } else {
-            files.push(p.clone());
+            files.push((p.clone(), ro));
         }
     }
     let total = (files.len() + links.len() + dirs.len()).max(1);
@@ -207,19 +229,28 @@ fn delete_inner(paths: &[PathBuf], tracker: Arc<Tracker>, threads: usize, shell_
         let d = done.load(Ordering::Relaxed).min(total);
         (tracker.on_progress)(1000, (d * 1000 / total) as u32, name);
     };
+    const BATCH: usize = 32;
     std::thread::scope(|s| {
         for _ in 0..threads.clamp(1, files.len().max(1)) {
             s.spawn(|| {
                 // WHY (issue 5533): this delete never read the paused flag, so the card said "Paused" and the files went on going
                 while !tracker.stopped() {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(f) = files.get(i) else { return };
-                    if let Err(e) = remove_file(f) {
-                        log::info!("fastdelete: {} ({e})", f.display());
+                    let start = next.fetch_add(BATCH, Ordering::Relaxed);
+                    if start >= files.len() {
+                        return;
                     }
-                    let n = done.fetch_add(1, Ordering::Relaxed);
-                    if n % 128 == 0 {
-                        report(f.file_name().map(|n| n.to_string_lossy().into_owned()));
+                    let end = (start + BATCH).min(files.len());
+                    for (f, ro) in &files[start..end] {
+                        if tracker.stopped() {
+                            return;
+                        }
+                        if let Err(e) = remove_file_known(f, *ro) {
+                            log::info!("fastdelete: {} ({e})", f.display());
+                        }
+                    }
+                    let n = done.fetch_add(end - start, Ordering::Relaxed);
+                    if n / 128 != (n + (end - start)) / 128 {
+                        report(files[end - 1].0.file_name().map(|n| n.to_string_lossy().into_owned()));
                     }
                 }
             });

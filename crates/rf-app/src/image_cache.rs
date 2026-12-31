@@ -265,7 +265,26 @@ pub(crate) fn drop_shared_thumbs() {
     drop(old);
 }
 
-const SHARED_THUMBS_BYTES: usize = 48 << 20;
+/// Drops all process-wide caches retained across windows when entering idle background mode.
+pub(crate) fn drop_all_idle_caches() {
+    drop_shared_thumbs();
+    let old_icons = SHARED_ICONS.lock().ok().and_then(|mut m| m.take());
+    drop(old_icons);
+    if let Some(m) = FOLDER_CHECK_DONE.get()
+        && let Ok(mut g) = m.lock()
+    {
+        g.clear();
+        g.shrink_to_fit();
+    }
+    if let Some(m) = NAMES_ICON_DONE.get()
+        && let Ok(mut g) = m.lock()
+    {
+        g.clear();
+        g.shrink_to_fit();
+    }
+}
+
+const SHARED_THUMBS_BYTES: usize = 16 << 20;
 
 fn shared_thumb(key: u64) -> Option<(Arc<RenderImage>, usize, Option<PictureSource>)> {
     SHARED_THUMBS.lock().ok()?.as_ref()?.map.get(&key).cloned()

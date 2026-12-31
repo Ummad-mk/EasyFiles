@@ -222,18 +222,26 @@ pub fn search(
     let (dirs, entries, skipped) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
     let (tx, rx) = unbounded::<Vec<SearchHit>>();
 
-    // as many as the folder size engine (measured there: 8 is the sweet spot on NVMe)
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(4, 8);
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .thread_name(|i| format!("rf-search-{i}"))
-        .start_handler(|_| unsafe {
-            // Below-normal CPU priority (the UI thread always wins). Not background mode: that
-            // also drops the I/O priority to the floor, and the walk crawled at ~30 000
-            // entries a second.
-            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-        })
-        .build()?;
+    // Reuse one shared pool across searches so short recursive walks don't pay thread creation/teardown cost.
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    let pool = match POOL.get() {
+        Some(p) => p,
+        None => {
+            // as many as the folder size engine (measured there: 8 is the sweet spot on NVMe)
+            let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(4, 8);
+            let built = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .thread_name(|i| format!("rf-search-{i}"))
+                .start_handler(|_| unsafe {
+                    // Below-normal CPU priority (the UI thread always wins). Not background mode: that
+                    // also drops the I/O priority to the floor, and the walk crawled at ~30 000
+                    // entries a second.
+                    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                })
+                .build()?;
+            POOL.get_or_init(|| built)
+        }
+    };
 
     let mut hits = 0usize;
     let mut was_cancelled = false;

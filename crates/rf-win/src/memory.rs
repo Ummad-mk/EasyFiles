@@ -4,9 +4,22 @@
 /// again). For a helper that waits idle between jobs, such as DirectLook between previews: Task Manager showed it holding what the
 /// last preview used (issue 440).
 pub fn trim_working_set() {
+    use windows::Win32::System::Memory::{GetProcessHeap, HeapCompact};
     use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    if let Ok(heap) = unsafe { GetProcessHeap() } {
+        let _ = unsafe { HeapCompact(heap, windows::Win32::System::Memory::HEAP_FLAGS(0)) };
+    }
     // (both sizes usize::MAX: "remove as many pages as possible", as documented)
     let _ = unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+}
+
+/// Current private working set (Task Manager's "Memory" column) in bytes.
+pub fn private_working_set_bytes() -> Option<u64> {
+    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    let mut m = PROCESS_MEMORY_COUNTERS_EX2 { cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32, ..Default::default() };
+    unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut m as *mut _ as *mut PROCESS_MEMORY_COUNTERS, m.cb) }.ok()?;
+    Some(m.PrivateWorkingSetSize as u64)
 }
 
 /// Video memory this process holds, summed over every adapter: dedicated (the card's own) and shared (system memory the card

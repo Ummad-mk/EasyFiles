@@ -74,9 +74,24 @@ pub fn register(cache: WeakEntity<ImageCache>, stats: Arc<CacheStats>, cx: &mut 
 }
 
 /// The byte budget a cache works with (the default when there is no setting yet, e.g. in a process
-/// that has no settings global).
+/// that has no settings global). Tightens to 16 MB in lightweight mode or when process private
+/// working set is already above 60 MB to keep active RAM within the 80 MB target.
 pub fn budget(cx: &App) -> usize {
-    thumbcache::budget_bytes(cx.try_global::<Settings>().and_then(|s| s.thumb_cache_mb))
+    let (setting, lightweight) = match cx.try_global::<Settings>() {
+        Some(s) => (s.thumb_cache_mb, s.lightweight_mode),
+        None => (None, false),
+    };
+    let mut bytes = thumbcache::budget_bytes(setting);
+    if lightweight {
+        bytes = bytes.min(16 << 20);
+    }
+    #[cfg(windows)]
+    if bytes > (16 << 20)
+        && rf_win::memory::private_working_set_bytes().is_some_and(|b| b >= 60 << 20)
+    {
+        bytes = 16 << 20;
+    }
+    bytes
 }
 
 /// (bytes charged, pictures tracked, caches alive) over every cache.

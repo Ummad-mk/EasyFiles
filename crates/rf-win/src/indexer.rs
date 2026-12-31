@@ -699,6 +699,19 @@ const SEARCH_WAIT: Duration = Duration::from_secs(2);
 
 /// How long an index stays in memory after the last search.
 const SLEEP_AFTER: Duration = Duration::from_secs(5 * 60);
+const LIGHTWEIGHT_SLEEP_AFTER: Duration = Duration::from_secs(30);
+
+static APP_IDLE: AtomicBool = AtomicBool::new(false);
+
+/// Tells the indexer whether the app currently has no visible window (tray idle), so eligible
+/// journal-backed indexes release their memory sooner.
+pub fn set_app_idle(idle: bool) {
+    APP_IDLE.store(idle, Ordering::Relaxed);
+}
+
+fn sleep_delay(normal: Duration, lightweight: bool) -> Duration {
+    if lightweight { normal.min(LIGHTWEIGHT_SLEEP_AFTER) } else { normal }
+}
 
 /// How often the change journal is looked at while the index is let go of.
 const JOURNAL_LOOK: Duration = Duration::from_secs(60);
@@ -1041,7 +1054,8 @@ fn follow_journal_with(slot: &Slot, cancel: &AtomicBool, sleep_after: Duration) 
                 unreadable = 0;
             }
         }
-        if current && unused_for(sleep_after) && Instant::now() >= no_nap_before {
+        let idle_limit = sleep_delay(sleep_after, LIGHTWEIGHT.load(Ordering::Relaxed) || APP_IDLE.load(Ordering::Relaxed));
+        if current && unused_for(idle_limit) && Instant::now() >= no_nap_before {
             match doze(slot) {
                 Some(at) => {
                     let now = Instant::now();
@@ -1065,6 +1079,13 @@ fn follow_journal_with(slot: &Slot, cancel: &AtomicBool, sleep_after: Duration) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lightweight_releases_the_index_sooner() {
+        assert_eq!(sleep_delay(SLEEP_AFTER, false), SLEEP_AFTER);
+        assert_eq!(sleep_delay(SLEEP_AFTER, true), LIGHTWEIGHT_SLEEP_AFTER);
+        assert_eq!(sleep_delay(Duration::from_secs(2), true), Duration::from_secs(2));
+    }
 
     #[test]
     fn the_most_specific_root_answers_for_a_path() {
