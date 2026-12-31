@@ -374,6 +374,7 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     }
     let icon_pack_changed = s.icon_theme != old.icon_theme || s.icon_theme_pack != old.icon_theme_pack || s.theme_folder != old.theme_folder;
     let theme_changed = s.theme != old.theme;
+    let accent_changed = s.accent_color != old.accent_color;
     if s.lightweight_mode && !old.lightweight_mode {
         crate::thumb_cache::clear_memory(cx);
     }
@@ -385,8 +386,9 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut Settings)) {
     });
     // (Ferry follows its settings: started, stopped, started anew, or shown to others differently)
     crate::ferry::apply(cx);
-    if icon_pack_changed || theme_changed {
-        // A newly installed pack must be visible without a restart, and a system-theme switch must pick the other variant.
+    if icon_pack_changed || theme_changed || accent_changed {
+        // A newly installed pack must be visible without a restart, a system-theme switch must pick
+        // the other variant, and a new accent colour must re-tint folder icons.
         crate::icon_theme::clear_caches();
         crate::image_cache::clear_for_pack_change(cx);
     }

@@ -90,6 +90,9 @@ pub struct ImageCache {
     /// The pictures on their way that are to keep their pixels when they are smaller than their box, and that box's pixels on the
     /// screen (Settings › Sharp pixels in very small pictures). Taken out by the worker that made the picture.
     sharp: Arc<Mutex<HashMap<u64, u32>>>,
+    /// Pending folder icon/thumbnail keys whose yellow folder body should be tinted to the accent colour on the worker.
+    /// `None` = known folder; `Some(path)` = verify on the worker that `path` is a non-root local directory (e.g. sidebar pin).
+    tint_folders: Arc<Mutex<HashMap<u64, Option<PathBuf>>>>,
     /// The file types' icons drawn last: the key a type's icon has in the first generation → the key of the one drawn (see
     /// [`Self::type_icon`]).
     type_icons: HashMap<u64, u64>,
@@ -451,6 +454,96 @@ fn with_sharp_pixels(b: Arc<Bgra>, box_px: u32) -> Arc<Bgra> {
     Arc::new(Bgra { width: b.width * times as u32, height: b.height * times as u32, data })
 }
 
+fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+    let rf = r as f32 / 255.0;
+    let gf = g as f32 / 255.0;
+    let bf = b as f32 / 255.0;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let l = (max + min) * 0.5;
+    let d = max - min;
+    if d <= 1e-5 {
+        return (0.0, 0.0, l);
+    }
+    let s = d / (1.0 - (2.0 * l - 1.0).abs()).max(1e-5);
+    let h = if (max - rf).abs() <= 1e-5 {
+        ((gf - bf) / d).rem_euclid(6.0)
+    } else if (max - gf).abs() <= 1e-5 {
+        (bf - rf) / d + 2.0
+    } else {
+        (rf - gf) / d + 4.0
+    };
+    (h * 60.0, s.clamp(0.0, 1.0), l.clamp(0.0, 1.0))
+}
+
+fn hsl_to_rgb(h_deg: f32, s: f32, l: f32) -> (u8, u8, u8) {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let h = h_deg.rem_euclid(360.0) / 60.0;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let (r1, g1, b1) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l - c * 0.5;
+    let byte = |v: f32| ((v + m).clamp(0.0, 1.0) * 255.0).round() as u8;
+    (byte(r1), byte(g1), byte(b1))
+}
+
+/// Hue-selectively recolours Windows' yellow/gold folder pixels (`[B, G, R, A]`) to `accent_rgb`
+/// (`0xRRGGBB`), preserving shading, alpha, and non-yellow content (photos inside folder previews,
+/// blue/green/red glyphs on Documents/Downloads/Pictures, etc.).
+fn recolor_folder_yellow(b: Arc<Bgra>, accent_rgb: u32) -> Arc<Bgra> {
+    let tr = ((accent_rgb >> 16) & 0xFF) as u8;
+    let tg = ((accent_rgb >> 8) & 0xFF) as u8;
+    let tb = (accent_rgb & 0xFF) as u8;
+    let (th, ts, tl) = rgb_to_hsl(tr, tg, tb);
+    let mut inner = Arc::unwrap_or_clone(b);
+    let lum_scale = (tl / 0.55).clamp(0.60, 1.20);
+    for px in inner.data.chunks_exact_mut(4) {
+        let a = px[3];
+        if a == 0 {
+            continue;
+        }
+        let (pb, pg, pr) = (px[0], px[1], px[2]);
+        let (h, s, l) = rgb_to_hsl(pr, pg, pb);
+        if !(18.0..=66.0).contains(&h) || s < 0.22 || !(0.08..=0.96).contains(&l) {
+            continue;
+        }
+        let hw = if h < 28.0 {
+            (h - 18.0) / 10.0
+        } else if h > 56.0 {
+            (66.0 - h) / 10.0
+        } else {
+            1.0
+        };
+        let sw = ((s - 0.22) / 0.12).clamp(0.0, 1.0);
+        let w = (hw * sw).clamp(0.0, 1.0);
+        if w <= 0.0 {
+            continue;
+        }
+        let target_s = (ts * (s / 0.85).clamp(0.45, 1.15)).clamp(0.0, 1.0);
+        let target_l = (l * 0.72 + (l * lum_scale).clamp(0.08, 0.92) * 0.28).clamp(0.0, 1.0);
+        let (nr, ng, nb) = hsl_to_rgb(th, target_s, target_l);
+        let mix = |old: u8, new: u8| (old as f32 + (new as f32 - old as f32) * w).round() as u8;
+        px[0] = mix(pb, nb);
+        px[1] = mix(pg, ng);
+        px[2] = mix(pr, nr);
+    }
+    Arc::new(inner)
+}
+
+fn is_local_non_root_dir(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    if s.starts_with("shell:") || s.starts_with("::") {
+        return false;
+    }
+    path.parent().is_some() && path.is_dir()
+}
+
 /// A worker's completed picture can usually hand its pixels to GPUI without a second allocation.
 /// If the disk-cache writer still holds the same picture, clone exactly as the borrowed path does.
 fn into_render_image(b: Arc<Bgra>) -> Option<Arc<RenderImage>> {
@@ -475,8 +568,18 @@ impl ImageCache {
         crate::video_thumb::register();
         let sharp: Arc<Mutex<HashMap<u64, u32>>> = Arc::default();
         let boxes = sharp.clone();
+        let tint_folders: Arc<Mutex<HashMap<u64, Option<PathBuf>>>> = Arc::default();
+        let tints = tint_folders.clone();
         let pool = ThumbPool::with_priority(workers, foreground, move |mut r| {
             // (on the worker's thread)
+            if let Some(check_path) = tints.lock().ok().and_then(|mut t| t.remove(&r.key)) {
+                let is_folder = check_path.as_deref().map_or(true, is_local_non_root_dir);
+                if is_folder
+                    && let Some(accent) = crate::theme::folder_accent_rgb()
+                {
+                    r.image = r.image.map(|b| recolor_folder_yellow(b, accent));
+                }
+            }
             if let Some(box_px) = boxes.lock().ok().and_then(|mut b| b.remove(&r.key)) {
                 r.image = r.image.map(|b| with_sharp_pixels(b, box_px));
             }
@@ -569,6 +672,7 @@ impl ImageCache {
             stats,
             device_keys: std::collections::HashSet::new(),
             sharp,
+            tint_folders,
             type_icons: HashMap::new(),
             folder_empty: HashMap::new(),
             _task: task,
@@ -792,7 +896,13 @@ impl ImageCache {
         }
         let generation = FOLDER_ICON_GEN.load(std::sync::atomic::Ordering::Relaxed);
         let key = key_of(&[&"found-folder", &path, &size, &generation]);
-        let r = self.lookup(key, || Request::new(key, path, size, Kind::Icon), true);
+        let tints = self.tint_folders.clone();
+        let r = self.lookup(key, || {
+            if let Ok(mut t) = tints.lock() {
+                t.insert(key, None);
+            }
+            Request::new(key, path, size, Kind::Icon)
+        }, true);
         self.evict_over_budget();
         self.release_evicted(cx);
         r
@@ -830,7 +940,14 @@ impl ImageCache {
             key_of(&[&"path", &dir, &&*e.name, &e.modified_ms, &size, &generation])
         };
         // Per-file icons (exe/lnk/…) are unbounded in number: keep them in the LRU too.
-        let r = self.lookup(key, || Request::new(key, path, size, Kind::Icon), unique);
+        let is_dir = e.is_dir();
+        let tints = self.tint_folders.clone();
+        let r = self.lookup(key, || {
+            if is_dir && let Ok(mut t) = tints.lock() {
+                t.insert(key, None);
+            }
+            Request::new(key, path, size, Kind::Icon)
+        }, unique);
         self.evict_over_budget();
         self.release_evicted(cx);
         r
@@ -1210,9 +1327,14 @@ impl ImageCache {
         let plain_folder = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.hide_folder_thumbnails);
         let key = key_of(&[&"shell", &parsing, &px, &generation, &plain_folder]);
         let path = std::path::PathBuf::from(parsing);
+        let tints = self.tint_folders.clone();
+        let r_check = path.clone();
         let mut r = self.lookup(
             key,
             || {
+                if let Ok(mut t) = tints.lock() {
+                    t.insert(key, Some(r_check));
+                }
                 let mut req = Request::new(key, path, px, Kind::Thumbnail);
                 req.plain_folder = plain_folder;
                 req
@@ -1449,9 +1571,14 @@ impl ImageCache {
         // every per-file picture (an exe's or a shortcut's icon too) is in the LRU, or browsing
         // folders of programs would keep them all until the app closes
         let boxes = self.sharp.clone();
+        let tints = self.tint_folders.clone();
+        let is_dir = e.is_dir();
         let r = self.lookup(
             key,
             || {
+                if is_dir && let Ok(mut t) = tints.lock() {
+                    t.insert(key, None);
+                }
                 if let Some(box_px) = sharp.filter(|_| wants_thumb)
                     && let Ok(mut b) = boxes.lock()
                 {
@@ -2160,5 +2287,29 @@ mod tests {
         assert!(!super::is_dir_empty(&full));
         assert!(!super::is_dir_empty(&root.join("missing")));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn folder_yellow_recolors_to_accent_and_keeps_other_pixels() {
+        use std::sync::Arc;
+        use rf_win::thumbs::Bgra;
+        // BGRA pixels: Windows yellow folder, blue sky, red photo, white paper, transparent pixel
+        let data = vec![
+            52, 195, 250, 255,   // yellow (RGB 250, 195, 52)
+            220, 120, 40, 255,   // blue (RGB 40, 120, 220)
+            60, 40, 220, 255,    // red (RGB 220, 40, 60)
+            250, 250, 250, 255,  // white
+            52, 195, 250, 0,     // transparent yellow
+        ];
+        let out = super::recolor_folder_yellow(Arc::new(Bgra { width: 5, height: 1, data }), 0x10B981);
+        let px = |i: usize| &out.data[i * 4..i * 4 + 4];
+        // Yellow turned into emerald green (G dominates R and B)
+        assert!(px(0)[1] > px(0)[2] && px(0)[1] > px(0)[0], "expected green-tinted pixel, got {:?}", px(0));
+        assert_eq!(px(0)[3], 255);
+        // Non-yellow and transparent pixels remain untouched
+        assert_eq!(px(1), &[220, 120, 40, 255]);
+        assert_eq!(px(2), &[60, 40, 220, 255]);
+        assert_eq!(px(3), &[250, 250, 250, 255]);
+        assert_eq!(px(4), &[52, 195, 250, 0]);
     }
 }

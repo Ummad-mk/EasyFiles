@@ -84,6 +84,11 @@ fn system_accent() -> Option<rf_win::accent::AccentPalette> {
     }
 }
 
+/// The RGB accent colour (0xRRGGBB) used to tint folder icons instead of Windows' yellow.
+pub fn folder_accent_rgb() -> Option<u32> {
+    system_accent().map(|a| a.base())
+}
+
 /// How far apart two colours are to the eye, 1 to 21 (WCAG 2's contrast ratio).
 fn contrast(a: u32, b: u32) -> f32 {
     let luminance = |c: u32| {
@@ -161,6 +166,7 @@ pub fn follow_system_accent(cx: &mut App) {
                 log::info!("theme: Windows' accent colour changed");
                 let _ = cx.update(|cx| {
                     crate::settings::apply_window_theme(cx);
+                    crate::image_cache::clear_for_pack_change(cx);
                     cx.refresh_windows();
                 });
             }
@@ -702,9 +708,8 @@ pub fn kind_color(cat: crate::icons::Category, dark: bool) -> Hsla {
         Text => 0x7D8FB3,
         Other => 0x8E8E93,
     };
-    // Linux (issue 2): folders wear the desktop's accent (KDE, pywal, GNOME, or the one chosen in Settings), so they change with
-    // the theme instead of staying yellow
-    #[cfg(target_os = "linux")]
+    // Folders wear the app/system accent colour (Settings › Appearance or Windows' accent)
+    // instead of staying yellow.
     if matches!(cat, Folder) {
         if let Some(a) = system_accent() {
             return hex(if dark { a.light2() } else { a.dark1() });
