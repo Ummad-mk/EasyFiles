@@ -51,6 +51,7 @@ pub mod popup;
 mod desktop_peek;
 pub mod docs;
 pub mod drives;
+pub mod easyconnect_ipc;
 pub mod encoding;
 #[cfg(windows)]
 pub mod emoji;
@@ -66,6 +67,7 @@ pub mod overlays;
 pub mod press_activate;
 pub mod syncroots;
 pub mod syncstatus;
+pub mod sync_exec;
 pub mod git;
 pub mod grant_access;
 pub mod git_program;
