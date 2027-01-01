@@ -205,6 +205,21 @@ fn stream_name(raw: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
+/// Reads and parses up to `rf_core::organize::MAX_ZONE_BYTES` from a file's
+/// `Zone.Identifier` stream, keeping HostUrl and ReferrerUrl separate.
+pub fn read_zone_info(path: &Path) -> Option<rf_core::organize::Provenance> {
+    use std::io::Read;
+    let file = std::fs::File::open(zone_stream(path)).ok()?;
+    let mut buf = Vec::new();
+    file.take(rf_core::organize::MAX_ZONE_BYTES as u64).read_to_end(&mut buf).ok()?;
+    let text = if buf.starts_with(&[0xff, 0xfe]) {
+        String::from_utf16_lossy(&buf[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>())
+    } else {
+        String::from_utf8_lossy(&buf).into_owned()
+    };
+    Some(rf_core::organize::parse_zone_identifier(&text))
+}
+
 /// Marks a file as come from another computer (the Internet zone), as a browser marks a download: SmartScreen then asks before a
 /// program in it runs and Office opens its documents in Protected View. Ferry marks what it receives. A file system without named
 /// streams (FAT32, exFAT) cannot carry the mark: an error, which the caller may ignore.
@@ -379,6 +394,94 @@ pub fn share_of(dir: &Path) -> Option<String> {
     None
 }
 
+/// Returns the platform volume serial and file ID for `path` without following
+/// reparse points, matching the handle check used by `fastcopy`.
+pub fn file_identity(path: &Path) -> Option<rf_core::operation::ObjectId> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let f = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(7)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(exact(path))
+        .ok()?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info) }.ok()?;
+    Some(rf_core::operation::ObjectId {
+        volume_id: u64::from(info.dwVolumeSerialNumber),
+        file_id: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    })
+}
+
+/// Captures a metadata [`rf_core::operation::Fingerprint`] for `path`.
+pub fn fingerprint(path: &Path) -> Option<rf_core::operation::Fingerprint> {
+    let m = std::fs::symlink_metadata(exact(path)).ok()?;
+    let size = if m.is_dir() { 0 } else { m.len() };
+    let modified_ms = ms(m.modified());
+    Some(rf_core::operation::Fingerprint::from_meta(
+        size,
+        modified_ms,
+        rf_core::operation::TimePrecision::SubSecond,
+    ))
+}
+
+/// Inspects an interrupted move against the live filesystem and returns the
+/// TL-03 evidence without moving anything.
+pub fn probe_move_evidence(item: &rf_core::timeline::ItemRecord) -> rf_core::timeline::MoveEvidence {
+    use rf_core::timeline::MoveEvidence;
+    let Some(src) = item.before.native_path.as_deref() else {
+        return MoveEvidence::IdentityUncertain;
+    };
+    let Some(dst) = item.actual_after.as_ref().or(item.expected_after.as_ref()).and_then(|r| r.native_path.as_deref()) else {
+        return MoveEvidence::IdentityUncertain;
+    };
+    // Distinguish an offline drive from a deleted file before inspecting paths.
+    let volume_online = |p: &Path| {
+        p.ancestors().last().is_some_and(|root| root.exists())
+    };
+    if !volume_online(src) || !volume_online(dst) {
+        return MoveEvidence::VolumeOffline;
+    }
+    let src_exists = std::fs::symlink_metadata(exact(src)).is_ok();
+    let dst_exists = std::fs::symlink_metadata(exact(dst)).is_ok();
+    match (src_exists, dst_exists) {
+        (true, true) => MoveEvidence::BothPresent,
+        (false, false) => MoveEvidence::NeitherPresent,
+        (true, false) => {
+            let id_ok = match (item.before.object_id, file_identity(src)) {
+                (Some(expected), Some(actual)) => expected == actual,
+                _ => false,
+            };
+            let fp_ok = fingerprint(src).and_then(|fp| item.expected_before.matches_weak(&fp)).unwrap_or(false);
+            if id_ok && fp_ok {
+                MoveEvidence::OriginalMatchesTargetAbsent
+            } else {
+                MoveEvidence::IdentityUncertain
+            }
+        }
+        (false, true) => {
+            let id_ok = match (item.before.object_id, file_identity(dst)) {
+                (Some(expected), Some(actual)) => expected == actual,
+                _ => false,
+            };
+            let fp_ok = fingerprint(dst).and_then(|fp| item.expected_before.matches_weak(&fp)).unwrap_or(false);
+            if id_ok && fp_ok {
+                MoveEvidence::OriginalAbsentTargetVerified
+            } else {
+                MoveEvidence::IdentityUncertain
+            }
+        }
+    }
+}
+
+/// Captures a [`rf_core::operation::FileRef`] for a local path.
+pub fn file_ref(root_id: &str, path: &Path) -> rf_core::operation::FileRef {
+    rf_core::operation::FileRef::local(root_id, path.to_path_buf(), file_identity(path))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -550,6 +653,52 @@ mod tests {
         }
         let full = info(&f).unwrap();
         assert_eq!((full.opens_with, full.type_name), (opens_with(&f), type_name(&f)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn move_evidence_tracks_same_volume_identity_without_moving_anything() {
+        use rf_core::operation::{ErrorCategory, Fingerprint, StepResult};
+        use rf_core::timeline::{ItemRecord, MoveEvidence, RecoveryDecision, Transition, reconcile_move};
+
+        let dir = std::env::temp_dir().join(format!("rf-move-evidence-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("source.txt");
+        let dst = dir.join("dest (2).txt");
+        std::fs::write(&src, b"hello timeline").unwrap();
+
+        let before = file_ref("scratch", &src);
+        let fp = fingerprint(&src).expect("fingerprint");
+        assert!(before.object_id.is_some());
+        let item = ItemRecord {
+            operation_id: 1,
+            ordinal: 0,
+            before,
+            expected_before: fp,
+            expected_after: Some(file_ref("scratch", &dir.join("dest.txt"))),
+            actual_after: Some(file_ref("scratch", &dst)),
+            post_state: Fingerprint::unknown(),
+            transition: Transition::Intent,
+            result: StepResult::Deferred,
+            error: ErrorCategory::None,
+            inverse: None,
+            backup_id: None,
+        };
+
+        assert_eq!(probe_move_evidence(&item), MoveEvidence::OriginalMatchesTargetAbsent);
+        assert_eq!(reconcile_move(probe_move_evidence(&item)), RecoveryDecision::UnappliedOfferFreshPreview);
+
+        // Simulate an interrupted same-volume rename where only the intent was written.
+        std::fs::rename(&src, &dst).unwrap();
+        assert_eq!(probe_move_evidence(&item), MoveEvidence::OriginalAbsentTargetVerified);
+        assert_eq!(reconcile_move(probe_move_evidence(&item)), RecoveryDecision::FinalizeWithoutMoving);
+
+        // Simulate both files existing after restart.
+        std::fs::write(&src, b"new file at source").unwrap();
+        assert_eq!(probe_move_evidence(&item), MoveEvidence::BothPresent);
+        assert_eq!(reconcile_move(probe_move_evidence(&item)), RecoveryDecision::PreserveAndReview);
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
