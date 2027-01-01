@@ -955,6 +955,74 @@ pub fn has_changes(root: &Path) -> bool {
     git_text(root, &["status", "--porcelain"], "").is_ok_and(|t| !t.trim().is_empty())
 }
 
+/// Returns the list of currently staged repo-relative paths (`git diff --cached --name-only`).
+pub fn staged_files(root: &Path) -> Result<Vec<PathBuf>> {
+    let text = git_text(root, &["diff", "--cached", "--name-only"], crate::tr::tr("Hazırlanan dosyalar okunamadı"))?;
+    Ok(text.lines().map(str::trim).filter(|l| !l.is_empty()).map(PathBuf::from).collect())
+}
+
+/// Stages explicit literal paths without touching other changes (GT-04).
+/// Uses `--` so filenames starting with `-` cannot be parsed as flags.
+pub fn stage_paths(root: &Path, paths: &[&Path]) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut args = vec!["add".to_string(), "--".to_string()];
+    args.extend(paths.iter().map(|p| p.to_string_lossy().into_owned()));
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    git_text(root, &refs, crate::tr::tr("Değişiklikler eklenemedi")).map(|_| ())
+}
+
+/// Unstages explicit literal paths while keeping working-tree edits intact (GT-04).
+pub fn unstage_paths(root: &Path, paths: &[&Path]) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut args = vec!["restore".to_string(), "--staged".to_string(), "--".to_string()];
+    args.extend(paths.iter().map(|p| p.to_string_lossy().into_owned()));
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    git_text(root, &refs, crate::tr::tr("Hazırlık geri alınamadı")).map(|_| ())
+}
+
+/// Returns a bounded staged diff (`git diff --cached`), leaving unstaged edits alone.
+pub fn staged_diff(root: &Path, max_bytes: usize) -> Result<String> {
+    let text = git_text(root, &["diff", "--cached"], crate::tr::tr("Fark okunamadı"))?;
+    if text.len() > max_bytes {
+        let mut end = max_bytes;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        Ok(text[..end].to_string())
+    } else {
+        Ok(text)
+    }
+}
+
+/// Commits only currently staged changes, keeping `commit_all` separate (GT-05).
+pub fn commit_staged(root: &Path, message: &str) -> Result<()> {
+    let message = message.trim();
+    if message.is_empty() {
+        bail!(crate::tr::tr("Kayıt açıklaması boş"));
+    }
+    let staged = git_text(root, &["diff", "--cached", "--name-only"], crate::tr::tr("Hazırlanan dosyalar okunamadı"))?;
+    if staged.trim().is_empty() {
+        bail!(crate::tr::tr("Kaydedilecek hazırlanan değişiklik yok"));
+    }
+    const FAILED: &str = "Kaydedilemedi";
+    if !git_program::is_chosen() {
+        return git_text(root, &["commit", "-q", "-m", message], crate::tr::tr(FAILED)).map(|_| ());
+    }
+    let mut c = git_cmd(root)?;
+    c.args(["commit", "-q", "-F", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = spawn(&mut c).map_err(spawn_err)?;
+    let mut stdin = child.stdin.take().expect("stdin piped");
+    let text = message.to_string();
+    std::thread::spawn(move || {
+        let _ = std::io::Write::write_all(&mut stdin, text.as_bytes());
+    });
+    text_of(child.wait_with_output().map_err(spawn_err)?, crate::tr::tr(FAILED)).map(|_| ())
+}
+
 /// Stages everything and commits it with `message`.
 pub fn commit_all(root: &Path, message: &str) -> Result<()> {
     let message = message.trim();
@@ -1037,6 +1105,34 @@ pub fn last_commit(root: &Path, path: Option<&Path>) -> Option<Commit> {
         return None;
     }
     Some(Commit { sha: f[0].into(), message: f[1].into(), author: f[2].into(), time_ms: f[3].trim().parse::<i64>().ok()?.saturating_mul(1000) })
+}
+
+/// Returns up to `limit` (clamped to `1..=50`) recent commits on HEAD (GT-03).
+pub fn recent_commits(root: &Path, limit: usize) -> Vec<Commit> {
+    let n = limit.clamp(1, 50);
+    let mut c = git_read(root);
+    c.args(["log", "-n", &n.to_string(), "--format=%h%x00%s%x00%an%x00%ct"]);
+    let Ok(out) = output(&mut c) else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split('\0').collect();
+            if f.len() < 4 || f[0].is_empty() {
+                return None;
+            }
+            Some(Commit {
+                sha: f[0].into(),
+                message: f[1].into(),
+                author: f[2].into(),
+                time_ms: f[3].trim().parse::<i64>().ok()?.saturating_mul(1000),
+            })
+        })
+        .collect()
 }
 
 /// The latest commit touching each of `names` (children of `dir`, a folder inside the
