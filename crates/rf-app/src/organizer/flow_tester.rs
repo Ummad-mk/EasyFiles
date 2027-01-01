@@ -149,7 +149,7 @@ impl Render for FlowTesterView {
                             .text_color(p.accent_text)
                             .text_xs()
                             .cursor_pointer()
-                            .on_click(|_, _, cx| crate::settings_view::open_page(crate::settings_view::Page::Organizer, cx))
+                            .on_click(|_, _, cx| crate::settings_view::open_and_show_page(crate::settings_view::Page::Organizer, cx))
                             .child(t!("Kuralları aç")),
                     ),
                 )
@@ -252,7 +252,7 @@ impl Render for FlowTesterView {
                             .text_xs()
                             .cursor_pointer()
                             .hover(|s| s.bg(p.hover))
-                            .on_click(|_, _, cx| crate::settings_view::open_page(crate::settings_view::Page::Organizer, cx))
+                            .on_click(|_, _, cx| crate::settings_view::open_and_show_page(crate::settings_view::Page::Organizer, cx))
                             .child(t!("Kurallar")),
                     )
                     .child(theme::close_window_button("fl-close", &p)),

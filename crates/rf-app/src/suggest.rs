@@ -907,7 +907,7 @@ pub fn new_tools(p: &Palette, width: f32, cx: &App) -> AnyElement {
                 .gap_1p5()
                 .flex_shrink_0()
                 .child(btn("nt-aton-open", t!("Aç"), |_, cx| crate::quick_search::toggle(cx)))
-                .child(btn("nt-aton-cfg", t!("Ayarlar"), |_, cx| crate::settings_view::open_page(crate::settings_view::Page::Search, cx)))
+                .child(btn("nt-aton-cfg", t!("Ayarlar"), |_, cx| crate::settings_view::open_and_show_page(crate::settings_view::Page::Search, cx)))
                 .into_any_element(),
         ))
         .child(tool_row(
@@ -919,7 +919,7 @@ pub fn new_tools(p: &Palette, width: f32, cx: &App) -> AnyElement {
             h_flex()
                 .gap_1p5()
                 .flex_shrink_0()
-                .child(btn("nt-flow-rules", t!("Kurallar"), |_, cx| crate::settings_view::open_page(crate::settings_view::Page::Organizer, cx)))
+                .child(btn("nt-flow-rules", t!("Kurallar"), |_, cx| crate::settings_view::open_and_show_page(crate::settings_view::Page::Organizer, cx)))
                 .when(fl, |d| d.child(btn("nt-flow-test", t!("Test et"), |_, cx| crate::organizer::flow_tester::open(cx))))
                 .into_any_element(),
         ))
@@ -1006,7 +1006,7 @@ pub fn new_tools(p: &Palette, width: f32, cx: &App) -> AnyElement {
                 .child(Icon::new(L::Sparkles).size(icon::MD).text_color(p.accent))
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(t!("Yeni araçlar")))
                 .child(div().flex_1())
-                .child(btn("nt-all-settings", t!("Ayarlar"), |_, cx| crate::settings_view::open_page(crate::settings_view::Page::Advanced, cx))),
+                .child(btn("nt-all-settings", t!("Ayarlar"), |_, cx| crate::settings_view::open_and_show_page(crate::settings_view::Page::Advanced, cx))),
         )
         .child(div().text_xs().text_color(p.text_secondary).child(t!("İsteğe bağlı araçlar; hiçbiri siz açmadan arka planda çalışmaz.")))
         .child(grid)

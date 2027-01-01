@@ -931,6 +931,14 @@ pub fn open_page(page: Page, cx: &mut App) {
     open_place(nav::from_old(page), cx);
 }
 
+/// Switches Settings to `page` and opens or raises the Settings tab/window.
+pub fn open_and_show_page(page: Page, cx: &mut App) {
+    cx.defer(move |cx| {
+        open_page(page, cx);
+        crate::workspace::show_settings(cx);
+    });
+}
+
 #[cfg(windows)]
 pub(crate) fn open_addons(window: &mut Window, cx: &mut App) {
     open_page(Page::Addons, cx);
@@ -10245,7 +10253,7 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         card(&pp, L::FileArchive, t!("Arşiv önizleme"), Some(t!("Arşiv oluşturmadan önce eklenecek ve dışlanacak dosyaları listeler.")), switch("ext-pack-preview", &pp, pk, move |_, cx| settings::update(cx, |s| s.pack_preview_enabled = !pk))),
         card(&pp, L::ShieldCheck, t!("Dosya bütünlüğü denetimi"), Some(t!("SHA-256 özet listelerini dosyaları değiştirmeden doğrular.")), h_flex().gap_2().items_center().when(eh, |d| d.child(button("open-health", &pp, t!("Aç"), |_, cx| crate::health_view::open(cx)))).child(switch("ext-health", &pp, eh, move |_, cx| settings::update(cx, |s| s.health_enabled = !eh))).into_any_element()),
         card(&pp, L::RefreshCw, t!("Klasör eşitleme"), Some(t!("İki klasörü doğrulanan ortak temele göre karşılaştırır.")), h_flex().gap_2().items_center().when(sy, |d| d.child(button("open-sync", &pp, t!("Aç"), |_, cx| crate::sync_view::open(cx)))).child(switch("ext-sync", &pp, sy, move |_, cx| settings::update(cx, |s| s.sync_enabled = !sy))).into_any_element()),
-        card(&pp, L::WandSparkles, t!("Akış önizleme modu"), Some(t!("Düzenleyici kurallarını dosya taşımadan test etmeyi açar.")), h_flex().gap_2().items_center().child(button("open-flow-rules", &pp, t!("Kurallar"), |_, cx| open_page(Page::Organizer, cx))).when(fl, |d| d.child(button("open-flow-test", &pp, t!("Test et"), |_, cx| crate::organizer::flow_tester::open(cx)))).child(switch("ext-flow-preview", &pp, fl, move |_, cx| settings::update(cx, |s| s.flow_preview_enabled = !fl))).into_any_element()),
+        card(&pp, L::WandSparkles, t!("Akış önizleme modu"), Some(t!("Düzenleyici kurallarını dosya taşımadan test etmeyi açar.")), h_flex().gap_2().items_center().child(button("open-flow-rules", &pp, t!("Kurallar"), |_, cx| open_and_show_page(Page::Organizer, cx))).when(fl, |d| d.child(button("open-flow-test", &pp, t!("Test et"), |_, cx| crate::organizer::flow_tester::open(cx)))).child(switch("ext-flow-preview", &pp, fl, move |_, cx| settings::update(cx, |s| s.flow_preview_enabled = !fl))).into_any_element()),
         card(&pp, L::FileText, t!("Dosya içi metin dizini"), Some(t!("Desteklenen metin ve kod dosyalarını arka planda Tantivy ile dizinler. Dosya adı aramasını etkilemez.")), switch("ext-content-index", &pp, ci, move |_, cx| settings::update(cx, |s| s.content_index_enabled = !ci))),
         card(&pp, L::FileText, t!("ATON arama motoru (deneysel)"), Some(t!("Ayrı bir content_aton klasörü kullanarak deneysel saf Rust ATON motorunu açar. Mevcut Tantivy dizinine dokunmaz.")), switch("ext-aton-experimental", &pp, ae, move |_, cx| settings::update(cx, |s| s.aton_experimental_enabled = !ae))),
     ]);
