@@ -1264,6 +1264,59 @@ struct DocxCx {
     lost: Lost,
 }
 
+/// Extracts plain text from a DOCX container for background search indexing
+/// (`HS-02/03`). Avoids cloning the input slice, enforces container and XML
+/// byte caps, rejects encrypted packages, and disables XML DTD parsing.
+pub fn docx_text_bounded(bytes: &[u8], max_container_bytes: usize, max_xml_bytes: u64) -> anyhow::Result<String> {
+    if bytes.len() > max_container_bytes {
+        bail!("document exceeds {max_container_bytes} byte indexing limit");
+    }
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes))
+        .map_err(|_| anyhow::anyhow!("the file is not a valid container (it may be damaged or protected)"))?;
+    if zip.by_name("EncryptedPackage").is_ok() || zip.by_name("\u{6}DataSpaces/DataSpaceMap").is_ok() {
+        bail!("the document is protected with a password");
+    }
+    let xml_bytes = {
+        let f = zip
+            .by_name("word/document.xml")
+            .context("this is not a Word document (word/document.xml is missing)")?;
+        let mut v = Vec::new();
+        f.take(max_xml_bytes.saturating_add(1)).read_to_end(&mut v)?;
+        if v.len() as u64 > max_xml_bytes {
+            bail!("word/document.xml exceeds {max_xml_bytes} byte indexing limit");
+        }
+        v
+    };
+    let text = String::from_utf8_lossy(&xml_bytes);
+    let doc = roxmltree::Document::parse_with_options(
+        &text,
+        roxmltree::ParsingOptions { allow_dtd: false, ..Default::default() },
+    )
+    .map_err(|e| anyhow::anyhow!("the file's XML is damaged: {e}"))?;
+    let mut out = String::new();
+    for node in doc.descendants() {
+        if node.is_element() {
+            match node.tag_name().name() {
+                "t" => {
+                    for child in node.children().filter(|c| c.is_text()) {
+                        if let Some(t) = child.text() {
+                            out.push_str(t);
+                        }
+                    }
+                }
+                "tab" => out.push(' '),
+                "br" | "p" => {
+                    if !out.is_empty() && !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(out)
+}
+
 pub fn docx(bytes: &[u8]) -> anyhow::Result<Document> {
     let zip = open_zip(bytes)?;
     let mut cx = DocxCx { zip, rels: HashMap::new(), styles: HashMap::new(), style_nums: HashMap::new(), nums: HashMap::new(), levels: HashMap::new(), restarts: HashMap::new(), begun: Default::default(), next: HashMap::new(), lost: Lost::default() };
@@ -2317,5 +2370,36 @@ mod tests {
         let src = base64_encode(png.get_ref());
         let d = html(&format!("<body><svg viewBox=\"0 0 3 2\"><title>c</title><g><image xlink:href=\"data:image/png;base64,{src}\"/></g><text>no</text></svg><p>one</p>"), None);
         assert!(matches!(&d.blocks[..], [Block::Image(i), Block::Para(_)] if i.width == 3), "{:?}", d.blocks);
+    }
+
+    #[test]
+    fn docx_text_bounded_extracts_text_and_enforces_limits_and_no_dtd() {
+        use std::io::Write;
+        let make_zip = |files: &[(&str, &[u8])]| {
+            let mut buf = Cursor::new(Vec::new());
+            {
+                let mut w = zip::ZipWriter::new(&mut buf);
+                let opts = zip::write::SimpleFileOptions::default();
+                for (name, data) in files {
+                    w.start_file(*name, opts).unwrap();
+                    w.write_all(data).unwrap();
+                }
+                w.finish().unwrap();
+            }
+            buf.into_inner()
+        };
+
+        let ok = make_zip(&[("word/document.xml", br#"<w:document xmlns:w="urn:w"><w:body><w:p><w:r><w:t>Hello </w:t></w:r><w:r><w:t>ATON</w:t></w:r></w:p></w:body></w:document>"#)]);
+        let extracted = docx_text_bounded(&ok, 1024 * 1024, 64 * 1024).unwrap();
+        assert!(extracted.contains("Hello ATON"), "got {extracted:?}");
+
+        assert!(docx_text_bounded(&ok, 4, 64 * 1024).is_err(), "container cap must reject");
+        assert!(docx_text_bounded(&ok, 1024 * 1024, 16).is_err(), "xml cap must reject");
+
+        let enc = make_zip(&[("EncryptedPackage", b"x"), ("word/document.xml", b"<w/>")]);
+        assert!(docx_text_bounded(&enc, 1024 * 1024, 64 * 1024).is_err(), "encrypted package must reject");
+
+        let dtd = make_zip(&[("word/document.xml", br#"<!DOCTYPE foo [<!ENTITY x "boom">]><w:document xmlns:w="urn:w"><w:body/></w:document>"#)]);
+        assert!(docx_text_bounded(&dtd, 1024 * 1024, 64 * 1024).is_err(), "DTD must be rejected");
     }
 }

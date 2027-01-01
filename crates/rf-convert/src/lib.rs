@@ -19,6 +19,7 @@
 pub mod audio;
 pub mod doc;
 mod doc_read;
+pub use doc_read::docx_text_bounded;
 mod doc_write;
 mod equation;
 pub mod mp3;
