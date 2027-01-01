@@ -19,6 +19,16 @@ encoding_rs = "0.8"
 chardetng = "0.1"
 memchr = "2"
 unicode-normalization = "0.1"
+rusqlite = { version = "0.44", optional = true, default-features = false, features = ["bundled"] }
+tantivy = { version = "0.27", optional = true, default-features = false, features = ["mmap", "zstd-compression"] }
+age = { version = "0.13", optional = true, default-features = false }
+
+[features]
+default = []
+# Opt-in prototypes approved for evaluation (benchmark/review before default enablement).
+sqlite-fts = ["dep:rusqlite"]
+tantivy-index = ["dep:tantivy"]
+vault-age = ["dep:age"]
 
 [dev-dependencies]
 proptest.workspace = true

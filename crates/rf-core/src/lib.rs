@@ -1,8 +1,11 @@
 //! rf-core: platform-independent model for easyfiles (entries, sorting, filtering, navigation).
 
 pub mod cliphist;
+pub mod collections;
+pub mod health;
 pub mod ical;
 pub mod addrcmd;
+pub mod aton;
 pub mod elf;
 pub mod entry;
 pub mod filediff;
@@ -15,10 +18,13 @@ pub mod namefilter;
 pub mod emoji;
 pub mod navtree;
 pub mod openrules;
+pub mod operation;
 pub mod organize;
+pub mod pack;
 pub mod panecompare;
 pub mod treecompare;
 pub mod previewpane;
+pub mod query;
 pub mod freedesktop_trash;
 pub mod recycle_bin;
 pub mod hyperdrive;
@@ -29,13 +35,25 @@ pub mod rename;
 pub mod shelf;
 pub mod sort;
 pub mod sortkeys;
+#[cfg(feature = "sqlite-fts")]
+pub mod sqlite_index;
+#[cfg(feature = "sqlite-fts")]
+pub mod sqlite_index_opt;
+pub mod sync;
 pub mod syncstate;
+#[cfg(feature = "tantivy-index")]
+pub mod tantivy_index;
 pub mod dcjpeg;
 pub mod thumbcache;
 pub mod tags;
+pub mod textindex;
+pub mod timeline;
 pub mod touched;
 pub mod transfer;
 pub mod treemap;
+#[cfg(feature = "vault-age")]
+pub mod vault;
+pub mod workspaces;
 
 pub use entry::{Entry, EntryKind, attrs};
 pub use history::{History, Location};
