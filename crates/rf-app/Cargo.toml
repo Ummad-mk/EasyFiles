@@ -10,6 +10,15 @@ publish.workspace = true
 name = "easyfiles"
 path = "src/main.rs"
 
+[features]
+default = ["tantivy-index"]
+# Default production pure-Rust memory-mapped full-text backend for HyperSearch 2.0.
+tantivy-index = ["rf-core/tantivy-index"]
+# Optional lighter-binary SQLite FTS5 fallback (never loaded alongside Tantivy).
+sqlite-fts = ["rf-core/sqlite-fts"]
+# Experimental opt-in EasyVault UI (unreviewed prototype; off by default).
+vault-age = ["rf-core/vault-age"]
+
 [dependencies]
 # the speed test asks easyfiles.com for a short result link (already in the tree through velopack)
 # socks-proxy: a SOCKS5 proxy in ALL_PROXY is used, not refused (issue 1243: the update check failed with "Connection refused"). The
