@@ -104,6 +104,109 @@ pub fn compute_reader(
     })
 }
 
+/// Verifies files under `root` against a bounded SHA-256 manifest without
+/// writing anything under `root` (EH-02). Detects files modified during hashing
+/// and labels them `Incomplete`.
+pub fn verify_manifest(
+    root: &Path,
+    manifest_text: &str,
+    timestamp_ms: i64,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<rf_core::health::HealthResult>, rf_core::health::ManifestError> {
+    use rf_core::health::{HealthResult, HealthState, VerifyMethod, compare_digest, parse_sha256_manifest};
+    let entries = parse_sha256_manifest(manifest_text)?;
+    let mut results = Vec::with_capacity(entries.len());
+    for (rel, expected) in entries {
+        if cancelled() {
+            results.push(HealthResult {
+                rel_path: rel,
+                expected: Some(expected),
+                observed: None,
+                method: VerifyMethod::Sha256Manifest,
+                timestamp_ms,
+                state: HealthState::Incomplete,
+            });
+            break;
+        }
+        let target = root.join(&rel);
+        let before = std::fs::metadata(&target).ok().map(|m| (m.len(), m.modified().ok()));
+        let mut f = match File::open(&target) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                results.push(compare_digest(rel, Some(&expected), None, timestamp_ms));
+                continue;
+            }
+            Err(_) => {
+                results.push(HealthResult {
+                    rel_path: rel,
+                    expected: Some(expected),
+                    observed: None,
+                    method: VerifyMethod::Sha256Manifest,
+                    timestamp_ms,
+                    state: HealthState::Unreadable,
+                });
+                continue;
+            }
+        };
+        let total = before.as_ref().map(|b| b.0).unwrap_or(0);
+        let hashed = compute_reader(&mut f, total, &mut |_, _| {}, cancelled);
+        let after = std::fs::metadata(&target).ok().map(|m| (m.len(), m.modified().ok()));
+        match hashed {
+            Ok(h) if before.is_some() && before == after => {
+                results.push(compare_digest(rel, Some(&expected), Some(&h.sha256), timestamp_ms));
+            }
+            Ok(_) => {
+                results.push(HealthResult {
+                    rel_path: rel,
+                    expected: Some(expected),
+                    observed: None,
+                    method: VerifyMethod::Sha256Manifest,
+                    timestamp_ms,
+                    state: HealthState::Incomplete,
+                });
+            }
+            Err(_) => {
+                let state = if cancelled() { HealthState::Incomplete } else { HealthState::Unreadable };
+                results.push(HealthResult {
+                    rel_path: rel,
+                    expected: Some(expected),
+                    observed: None,
+                    method: VerifyMethod::Sha256Manifest,
+                    timestamp_ms,
+                    state,
+                });
+            }
+        }
+    }
+    Ok(results)
+}
+
+/// Checks whether a `.lnk` shortcut target exists without launching it (EH-03).
+pub fn check_shortcut(path: &Path, timestamp_ms: i64) -> rf_core::health::HealthResult {
+    let label = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    match crate::shortcut::resolve(path) {
+        Ok(info) if !info.target.as_os_str().is_empty() => {
+            rf_core::health::shortcut_check_result(label, info.target.exists(), timestamp_ms)
+        }
+        Ok(_) => rf_core::health::HealthResult {
+            rel_path: label,
+            expected: None,
+            observed: None,
+            method: rf_core::health::VerifyMethod::ShortcutTarget,
+            timestamp_ms,
+            state: rf_core::health::HealthState::Unknown,
+        },
+        Err(_) => rf_core::health::HealthResult {
+            rel_path: label,
+            expected: None,
+            observed: None,
+            method: rf_core::health::VerifyMethod::ShortcutTarget,
+            timestamp_ms,
+            state: rf_core::health::HealthState::Unreadable,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
