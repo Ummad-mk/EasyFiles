@@ -233,6 +233,31 @@ fn read_at(img: &Bgra, scale: f32) -> Result<Text, OcrError> {
     Ok(Text { lines, spaced })
 }
 
+/// Maximum encoded image size accepted by background OCR indexing (HS-05: 10 MB).
+pub const MAX_OCR_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+/// Maximum decoded pixel count accepted by background OCR indexing (HS-05).
+pub const MAX_OCR_PIXELS: u64 = 40_000_000;
+
+/// [`recognize_encoded`] bounded by encoded size and decoded pixel limits for
+/// background content indexing (HS-05). Leaves clipboard/snip `recognize_encoded` unchanged.
+pub fn recognize_encoded_bounded(bytes: &[u8]) -> Result<Text, OcrError> {
+    if bytes.len() > MAX_OCR_IMAGE_BYTES {
+        return Err(OcrError::Failed(format!("image exceeds {MAX_OCR_IMAGE_BYTES} byte OCR limit")));
+    }
+    let img = image::load_from_memory(bytes).map_err(|e| OcrError::Failed(e.to_string()))?;
+    let pixels = u64::from(img.width()).saturating_mul(u64::from(img.height()));
+    if pixels > MAX_OCR_PIXELS {
+        return Err(OcrError::Failed(format!("image exceeds {MAX_OCR_PIXELS} pixel OCR limit")));
+    }
+    let rgba = img.into_rgba8();
+    let (width, height) = rgba.dimensions();
+    let mut data = rgba.into_raw();
+    for px in data.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    recognize(&Bgra { width, height, data })
+}
+
 /// [`recognize`] for an encoded picture (a PNG from the clipboard or a snip).
 pub fn recognize_encoded(bytes: &[u8]) -> Result<Text, OcrError> {
     let img = image::load_from_memory(bytes).map_err(|e| OcrError::Failed(e.to_string()))?.into_rgba8();
