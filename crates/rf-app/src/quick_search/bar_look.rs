@@ -6,7 +6,7 @@
 
 use std::ops::Range;
 
-use rf_ui::{h_flex, v_flex};
+use rf_ui::{FluentBuilder as _, h_flex, v_flex};
 use gpui::*;
 
 use crate::theme::Palette;
@@ -121,7 +121,58 @@ pub fn tile(p: &Palette) -> Hsla {
     p.accent.opacity(0.10)
 }
 
-pub fn footer(shortcut: String, hints: Vec<SharedString>, p: &Palette) -> impl IntoElement {
+/// Subtle status pill indicating the experimental ATON content engine is active.
+pub fn aton_badge(p: &Palette, compact: bool) -> impl IntoElement {
+    let label: SharedString = if compact { "ATON".into() } else { crate::t!("ATON destekli").into() };
+    h_flex()
+        .id("qs-aton-badge")
+        .flex_shrink_0()
+        .gap(px(5.))
+        .items_center()
+        .px(px(6.))
+        .py(px(1.5))
+        .rounded_full()
+        .bg(p.accent.opacity(0.08))
+        .border_1()
+        .border_color(p.accent.opacity(0.20))
+        .text_size(px(10.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(p.text_secondary)
+        .tooltip(|_, cx| rf_ui::tooltip::label(crate::t!("ATON destekli"), cx))
+        .child(div().size(px(5.)).flex_shrink_0().rounded_full().bg(p.accent))
+        .child(label)
+}
+
+/// Renders a compact keyboard-shortcut hint: a subtle `<kbd>` cap plus plain action text.
+pub fn hint_pair(text: SharedString, p: &Palette) -> impl IntoElement {
+    let raw = text.to_string();
+    let cap = |k: String| {
+        div()
+            .px(px(5.))
+            .py(px(1.))
+            .rounded(px(4.))
+            .bg(p.text.opacity(0.07))
+            .border_1()
+            .border_color(p.text.opacity(0.12))
+            .text_size(px(10.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(p.text_secondary)
+            .child(k)
+    };
+    if let Some((key, label)) = raw.split_once(": ") {
+        h_flex()
+            .flex_shrink_0()
+            .gap(px(5.))
+            .items_center()
+            .child(cap(key.to_string()))
+            .child(div().text_size(px(10.5)).text_color(p.text_tertiary).child(label.to_string()))
+            .into_any_element()
+    } else {
+        cap(raw).into_any_element()
+    }
+}
+
+pub fn footer(shortcut: String, hints: Vec<SharedString>, aton_active: bool, p: &Palette) -> impl IntoElement {
     h_flex()
         .h(px(FOOTER_H + 4.))
         .flex_shrink_0()
@@ -130,36 +181,31 @@ pub fn footer(shortcut: String, hints: Vec<SharedString>, p: &Palette) -> impl I
         .items_center()
         .border_t_1()
         .border_color(p.divider)
-        .bg(p.text.opacity(0.025))
+        .bg(p.text.opacity(0.02))
         .text_size(px(10.))
         .text_color(p.text_tertiary)
         .child(
-            div()
+            h_flex()
                 .flex_1()
-                .flex()
+                .min_w_0()
+                .gap_2()
                 .items_center()
                 .child(
                     div()
+                        .flex_shrink_0()
                         .px(px(6.))
                         .py(px(1.5))
                         .rounded(px(5.))
                         .bg(p.text.opacity(0.07))
                         .border_1()
-                        .border_color(p.text.opacity(0.10))
+                        .border_color(p.text.opacity(0.11))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text_secondary)
                         .child(shortcut),
-                ),
+                )
+                .when(aton_active, |d| d.child(aton_badge(p, true))),
         )
-        .children(hints.into_iter().map(|h| {
-            div()
-                .px(px(6.))
-                .py(px(1.5))
-                .rounded(px(5.))
-                .bg(p.text.opacity(0.05))
-                .text_color(p.text_secondary)
-                .child(h)
-        }))
+        .children(hints.into_iter().map(|h| hint_pair(h, p)))
 }
 
 pub fn card(shape: Option<Shape>, p: &Palette, content: AnyElement) -> Div {

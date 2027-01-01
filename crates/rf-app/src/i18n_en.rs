@@ -4913,6 +4913,8 @@ pub const EN: &[(&str, &str)] = &[
     ("Desteklenen metin ve kod dosyalarını arka planda Tantivy ile dizinler. Dosya adı aramasını etkilemez.", "Indexes supported text and code files in the background with Tantivy. Does not affect file name search."),
     ("ATON arama motoru (deneysel)", "ATON search engine (experimental)"),
     ("Ayrı bir content_aton klasörü kullanarak deneysel saf Rust ATON motorunu açar. Mevcut Tantivy dizinine dokunmaz.", "Enables the experimental pure-Rust ATON engine using a separate content_aton folder. Leaves the existing Tantivy index untouched."),
+    ("ATON destekli", "Powered by ATON"),
+    ("Yer imi", "Bookmark"),
 ];
 
 

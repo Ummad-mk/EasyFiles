@@ -397,6 +397,10 @@ pub(crate) fn is_enabled() -> bool {
     ENABLED.load(Ordering::Acquire)
 }
 
+pub(crate) fn is_aton_active() -> bool {
+    ENABLED.load(Ordering::Acquire) && USE_ATON.load(Ordering::Acquire)
+}
+
 pub(crate) fn is_indexing() -> bool {
     INDEXING.load(Ordering::Relaxed)
 }

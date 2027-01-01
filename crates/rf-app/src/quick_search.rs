@@ -43,8 +43,14 @@ pub const PREVIEW_CAPTURE: &str = "@quick-search-preview";
 /// `easyfiles.exe --quick-search` opens it too (in the running easyfiles).
 pub const LAUNCH_ARG: &str = "--quick-search";
 
-const WIDTH: f32 = 680.;
+const WIDTH: f32 = 880.;
+const SIDE_PREVIEW_W: f32 = 340.;
 const ROW_H: f32 = 46.;
+const PREVIEW_ROW_H: f32 = 58.;
+const TAB_STRIP_H: f32 = 36.;
+const FOOTER_H: f32 = 36.;
+const PREVIEW_MIN_H: f32 = 240.;
+const PREVIEW_LIST_MAX: f32 = 464.;
 /// How tall the list grows at most before it scrolls, in rows: what the default numbers of results need (4 apps, 7 files,
 /// 3 bookmarks and the web row: 15 rows), so only a raised number of files scrolls. The section titles have their own room
 /// ([`TITLE_H`]): counting them as result rows would hide entries when the number of files is raised (issue 2287).
@@ -991,7 +997,7 @@ impl Target {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Section {
     /// A command for the open folder (`commands.rs`): typed for exactly this.
     Command,
@@ -2106,10 +2112,148 @@ struct DragPress {
     button: MouseButton,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FilterTab {
+    All,
+    Files,
+    Apps,
+    Web,
+    Recent,
+}
+
+impl FilterTab {
+    const ALL: [Self; 5] = [Self::All, Self::Files, Self::Apps, Self::Web, Self::Recent];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => t!("Tümü"),
+            Self::Files => t!("Dosyalar"),
+            Self::Apps => t!("Uygulamalar"),
+            Self::Web => t!("Web"),
+            Self::Recent => t!("Son kullanılanlar"),
+        }
+    }
+
+    fn matches(self, item: &Item) -> bool {
+        match self {
+            Self::All => true,
+            Self::Files => matches!(item.target, Target::Path { .. } | Target::RecycleBin),
+            Self::Apps => matches!(item.target, Target::App { .. } | Target::Setting { .. } | Target::Command { .. }),
+            Self::Web => matches!(item.target, Target::Url { .. } | Target::Web { .. }),
+            Self::Recent => item.section == Section::Recent,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SideMeta {
+    size_bytes: Option<u64>,
+    item_count: Option<(usize, bool)>,
+    modified: Option<SystemTime>,
+    parent_label: String,
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut val = bytes as f64;
+    let mut unit = 0;
+    while val >= 1024.0 && unit + 1 < UNITS.len() {
+        val /= 1024.0;
+        unit += 1;
+    }
+    if val >= 100.0 {
+        format!("{val:.0} {}", UNITS[unit])
+    } else {
+        format!("{val:.1} {}", UNITS[unit])
+    }
+}
+
+fn format_relative_time(time: SystemTime) -> String {
+    let secs = SystemTime::now().duration_since(time).map_or(0, |d| d.as_secs());
+    if secs < 60 {
+        t!("Az önce").to_string()
+    } else if secs < 3600 {
+        format!("{}m", secs / 60)
+    } else if secs < 86_400 {
+        format!("{}h", secs / 3600)
+    } else if secs < 86_400 * 30 {
+        format!("{}d", secs / 86_400)
+    } else if secs < 86_400 * 365 {
+        format!("{}mo", secs / (86_400 * 30))
+    } else {
+        format!("{}y", secs / (86_400 * 365))
+    }
+}
+
+fn parent_label_for(path: &Path) -> String {
+    let Some(parent) = path.parent() else { return String::new() };
+    let parts: Vec<String> = parent
+        .components()
+        .filter_map(|c| {
+            let s = c.as_os_str().to_string_lossy();
+            (!s.is_empty() && s != "\\" && s != "/").then(|| s.into_owned())
+        })
+        .collect();
+    if parts.len() <= 2 {
+        parent.to_string_lossy().into_owned()
+    } else {
+        format!("{}\\{}", parts[parts.len() - 2], parts[parts.len() - 1])
+    }
+}
+
+fn read_side_meta(path: &Path, dir: bool) -> SideMeta {
+    let meta = std::fs::metadata(path).ok();
+    let size_bytes = meta.as_ref().filter(|_| !dir).map(|m| m.len());
+    let modified = meta.as_ref().and_then(|m| m.modified().ok());
+    let item_count = if dir {
+        std::fs::read_dir(path).ok().map(|rd| {
+            let mut n = 0usize;
+            let mut more = false;
+            for _ in rd {
+                if n >= 500 {
+                    more = true;
+                    break;
+                }
+                n += 1;
+            }
+            (n, more)
+        })
+    } else {
+        None
+    };
+    SideMeta {
+        size_bytes,
+        item_count,
+        modified,
+        parent_label: parent_label_for(path),
+    }
+}
+
+fn item_kind_tag(item: &Item) -> &'static str {
+    match &item.target {
+        Target::Path { dir: true, .. } => t!("Klasör"),
+        Target::Path { dir: false, .. } => t!("Dosya"),
+        Target::App { .. } => t!("Uygulama"),
+        Target::Url { .. } => t!("Yer imi"),
+        Target::Web { .. } => t!("Web"),
+        Target::Setting { .. } => t!("Ayarlar"),
+        Target::Calc { .. } => t!("Kopyala"),
+        Target::RecycleBin => t!("Klasör"),
+        Target::Command { .. } => t!("Komut"),
+    }
+}
+
 pub struct QuickSearch {
     input: Entity<InputState>,
     images: Entity<ImageCache>,
     items: Vec<Item>,
+    filter: FilterTab,
+    side_meta: HashMap<PathBuf, SideMeta>,
+    side_meta_inflight: Option<PathBuf>,
+    copied_key: Option<(String, Instant)>,
     index_building: bool,
     index_off: bool,
     index_failed: bool,
@@ -2234,6 +2378,10 @@ impl QuickSearch {
             input,
             images,
             items: Vec::new(),
+            filter: FilterTab::All,
+            side_meta: HashMap::new(),
+            side_meta_inflight: None,
+            copied_key: None,
             index_building: false,
             index_off: false,
             index_failed: false,
@@ -2272,7 +2420,10 @@ impl QuickSearch {
             this.ask_outside(window, cx);
         }
         match ready {
-            Some(items) => this.items = items,
+            Some(items) => {
+                this.items = items;
+                this.ensure_side_meta(cx);
+            }
             None => this.run_search(cx),
         }
         this
@@ -2441,8 +2592,16 @@ impl QuickSearch {
         self.index_off = found.index_off;
         self.index_failed = found.index_failed;
         self.items_generation = self.generation;
-        self.selected = selected.and_then(|key| self.items.iter().position(|item| item.target.key() == key)).unwrap_or(0);
+        self.selected = selected
+            .and_then(|key| {
+                self.items
+                    .iter()
+                    .position(|item| item.target.key() == key && self.filter.matches(item))
+            })
+            .or_else(|| self.items.iter().position(|item| self.filter.matches(item)))
+            .unwrap_or(0);
         self.reveal = true;
+        self.ensure_side_meta(cx);
         self.follow_preview(cx);
         cx.notify();
         if !finished {
@@ -2895,7 +3054,101 @@ pub(crate) fn section_title(s: Section) -> &'static str {
 }
 
 impl QuickSearch {
+    fn visible_indices(&self) -> Vec<usize> {
+        if self.bar || self.filter == FilterTab::All {
+            (0..self.items.len()).collect()
+        } else {
+            self.items.iter().enumerate().filter_map(|(ix, item)| self.filter.matches(item).then_some(ix)).collect()
+        }
+    }
+
+    fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let vis = self.visible_indices();
+        if vis.is_empty() {
+            return;
+        }
+        let pos = vis.iter().position(|&ix| ix == self.selected).unwrap_or(0) as isize;
+        let next_pos = (pos + delta).rem_euclid(vis.len() as isize) as usize;
+        self.selected = vis[next_pos];
+        self.reveal = true;
+        self.ensure_side_meta(cx);
+        self.follow_preview(cx);
+    }
+
+    fn set_filter(&mut self, filter: FilterTab, cx: &mut Context<Self>) {
+        if self.filter == filter {
+            return;
+        }
+        self.filter = filter;
+        let vis = self.visible_indices();
+        if let Some(&first) = vis.first()
+            && !vis.contains(&self.selected)
+        {
+            self.selected = first;
+        }
+        self.reveal = true;
+        self.ensure_side_meta(cx);
+        self.follow_preview(cx);
+        cx.notify();
+    }
+
+    fn copy_with_feedback(&mut self, key: String, value: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(value));
+        let now = Instant::now();
+        self.copied_key = Some((key.clone(), now));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1500)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.copied_key.as_ref().is_some_and(|(k, t)| *k == key && *t == now) {
+                    this.copied_key = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn ensure_side_meta(&mut self, cx: &mut Context<Self>) {
+        if self.bar {
+            return;
+        }
+        let Some(Target::Path { path, dir }) = self.items.get(self.selected).map(|i| &i.target) else {
+            return;
+        };
+        if self.side_meta.contains_key(path) || self.side_meta_inflight.as_ref() == Some(path) {
+            return;
+        }
+        let path = path.clone();
+        let dir = *dir;
+        self.side_meta_inflight = Some(path.clone());
+        cx.spawn(async move |this, cx| {
+            let meta = cx
+                .background_executor()
+                .spawn({
+                    let path = path.clone();
+                    async move { read_side_meta(&path, dir) }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.side_meta_inflight.as_ref() == Some(&path) {
+                    this.side_meta_inflight = None;
+                }
+                if this.side_meta.len() > 256 {
+                    this.side_meta.clear();
+                }
+                this.side_meta.insert(path, meta);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn icon(&self, item: &Item, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        self.icon_sized(item, if self.bar { 30. } else { 30. }, p, cx)
+    }
+
+    fn icon_sized(&self, item: &Item, sz: f32, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let img = match &item.target {
             Target::App { id, name } => {
                 let parsing = rf_win::apps::App { id: id.clone(), name: name.clone() }.parsing();
@@ -2926,21 +3179,228 @@ impl QuickSearch {
         };
         let bar = self.bar;
         div()
-            .size(px(if bar { 30. } else { 28. }))
+            .size(px(sz))
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
-            .when(bar && img.is_none(), |d| d.rounded(px(8.)).bg(bar_look::tile(p)))
+            .when(img.is_none(), |d| d.rounded(px(8.)).bg(if bar { bar_look::tile(p) } else { p.accent.opacity(0.10) }))
             .map(|d| match img {
-                Some(i) => d.child(img_el(i)).into_any_element(),
-                None => d.child(Icon::new(fallback).size(if bar { icon::MD } else { icon::XL }).text_color(p.text_secondary)).into_any_element(),
+                Some(i) => d.child(gpui::img(i).size(px(sz)).object_fit(ObjectFit::Contain)).into_any_element(),
+                None => d.child(Icon::new(fallback).size(px((sz * 0.56).max(16.))).text_color(if bar { p.text_secondary } else { p.accent })).into_any_element(),
             })
     }
-}
 
-fn img_el(i: Arc<RenderImage>) -> impl IntoElement {
-    gpui::img(i).size(px(28.)).object_fit(ObjectFit::Contain)
+    fn side_preview(&self, item: Option<&Item>, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let Some(item) = item else {
+            return v_flex()
+                .w(px(SIDE_PREVIEW_W))
+                .flex_shrink_0()
+                .p_4()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .text_center()
+                .child(Icon::new(L::Search).size(px(22.)).text_color(p.text_tertiary))
+                .child(div().text_xs().text_color(p.text_tertiary).child(t!("Aramanızla eşleşen sonuç yok")))
+                .into_any_element();
+        };
+        let icon = self.icon_sized(item, 42., p, cx);
+        let key = item.target.key();
+        let copied_now = self.copied_key.as_ref().is_some_and(|(k, _)| *k == key);
+        let (path_value, copy_label, is_path, is_app, is_calc) = match &item.target {
+            Target::Path { path, .. } => (Some(path.to_string_lossy().into_owned()), t!("Yolu kopyala"), true, false, false),
+            Target::Url { url } => (Some(url.clone()), t!("Bağlantıyı kopyala"), false, false, false),
+            Target::Calc { result } => (Some(result.clone()), t!("Kopyala"), false, false, true),
+            Target::App { .. } => (None, t!("Kopyala"), false, true, false),
+            _ => (None, t!("Kopyala"), false, false, false),
+        };
+        let meta = match &item.target {
+            Target::Path { path, .. } => self.side_meta.get(path),
+            _ => None,
+        };
+        let subtitle: String = match &item.target {
+            Target::Path { dir: true, .. } => match meta.and_then(|m| m.item_count) {
+                Some((_, true)) => format!("{} · 500+ {}", t!("Klasör"), t!("öğe")),
+                Some((c, false)) => format!("{} · {c} {}", t!("Klasör"), t!("öğe")),
+                None => t!("Klasör").to_string(),
+            },
+            Target::Path { dir: false, .. } => match meta.and_then(|m| m.size_bytes) {
+                Some(b) => format!("{} · {}", t!("Dosya"), format_bytes(b)),
+                None => t!("Dosya").to_string(),
+            },
+            Target::Web { .. } => t!("Web").to_string(),
+            _ => item_kind_tag(item).to_string(),
+        };
+        let foot_meta: Option<String> = match (&item.target, meta) {
+            (Target::Path { .. }, Some(m)) => {
+                let mut parts = Vec::new();
+                if let Some(t) = m.modified {
+                    parts.push(format!("{}: {}", t!("Değiştirildi"), format_relative_time(t)));
+                }
+                if !m.parent_label.is_empty() {
+                    parts.push(m.parent_label.clone());
+                }
+                (!parts.is_empty()).then(|| parts.join(" · "))
+            }
+            _ => (!item.detail.is_empty()).then(|| item.detail.clone()),
+        };
+        let primary_label: &'static str = if is_calc {
+            t!("Kopyala")
+        } else if matches!(item.target, Target::Command { .. }) {
+            t!("Çalıştır")
+        } else {
+            t!("Aç")
+        };
+        let action_pill = |id: &'static str, kbd: &'static str, label: &'static str, primary: bool| {
+            h_flex()
+                .id(id)
+                .flex_shrink_0()
+                .gap(px(6.))
+                .items_center()
+                .px(px(9.))
+                .py(px(5.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .border_1()
+                .border_color(if primary { p.accent.opacity(0.48) } else { p.divider })
+                .bg(if primary { p.accent.opacity(0.14) } else { p.text.opacity(0.04) })
+                .hover(|s| {
+                    s.bg(if primary { p.accent.opacity(0.22) } else { p.hover })
+                        .border_color(if primary { p.accent.opacity(0.62) } else { p.text.opacity(0.22) })
+                })
+                .child(
+                    div()
+                        .px(px(4.5))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(if primary { p.accent.opacity(0.18) } else { p.text.opacity(0.08) })
+                        .text_size(px(10.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if primary { p.accent } else { p.text_secondary })
+                        .child(kbd),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(if primary { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                        .text_color(if primary { p.text } else { p.text_secondary })
+                        .child(label),
+                )
+        };
+        v_flex()
+            .w(px(SIDE_PREVIEW_W))
+            .flex_shrink_0()
+            .p_4()
+            .gap_3()
+            .bg(p.text.opacity(0.015))
+            // Header: icon + title + subtitle
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(icon)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.))
+                            .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(p.text).truncate().child(item.title.clone()))
+                            .child(div().text_xs().text_color(p.text_tertiary).truncate().child(subtitle)),
+                    ),
+            )
+            // Path / URL / Calculation copy box
+            .when_some(path_value, |d, val| {
+                let copy_val = val.clone();
+                let copy_k = key.clone();
+                d.child(
+                    h_flex()
+                        .w_full()
+                        .px(px(10.))
+                        .py(px(7.))
+                        .gap_2()
+                        .items_center()
+                        .rounded(px(8.))
+                        .bg(p.text.opacity(0.04))
+                        .border_1()
+                        .border_color(p.divider)
+                        .child(div().flex_1().min_w_0().text_size(px(11.5)).text_color(p.text_secondary).truncate().child(val))
+                        .child(
+                            h_flex()
+                                .id("qs-side-copy")
+                                .flex_shrink_0()
+                                .gap(px(4.))
+                                .items_center()
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(p.hover))
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if copied_now { p.accent } else { p.text_tertiary })
+                                .child(Icon::new(if copied_now { L::Check } else { L::Copy }).size(px(12.)).text_color(if copied_now { p.accent } else { p.text_tertiary }))
+                                .child(if copied_now { t!("Kopyalandı") } else { copy_label })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.copy_with_feedback(copy_k.clone(), copy_val.clone(), cx);
+                                })),
+                        ),
+                )
+            })
+            // Action pills
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(
+                        h_flex().gap_2().child(
+                            action_pill("qs-side-open", "↵ Enter", primary_label, true)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.activate(How::Open, cx);
+                                })),
+                        ),
+                    )
+                    .when(is_path, |d| {
+                        d.child(
+                            h_flex()
+                                .gap_2()
+                                .flex_wrap()
+                                .child(
+                                    action_pill("qs-side-reveal", "Ctrl+Enter", t!("Klasörde göster"), false)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.activate(How::ShowInFolder, cx);
+                                        })),
+                                )
+                                .child(
+                                    action_pill("qs-side-preview", "Ctrl+Space", t!("Önizle"), false)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.toggle_preview(cx);
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                    })
+                    .when(is_app, |d| {
+                        d.child(
+                            h_flex().gap_2().child(
+                                action_pill("qs-side-admin", "Ctrl+Shift+Enter", t!("Yönetici olarak çalıştır"), false)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.activate(How::Admin, cx);
+                                    })),
+                            ),
+                        )
+                    }),
+            )
+            // Bottom metadata line
+            .when_some(foot_meta, |d, line| {
+                d.child(div().mt_auto().pt_2().text_size(px(11.)).text_color(p.text_tertiary).truncate().child(line))
+            })
+            .into_any_element()
+    }
 }
 
 /// Whether the result list has room under it: with results, and under the note that the index is being built (the bar's note has
@@ -2953,7 +3413,7 @@ fn list_has_foot(bar: bool, n: usize, index_building: bool) -> bool {
 /// section titles get room on top of the rows, so a raised entry count still shows [`LIST_ROWS`]
 /// results instead of fewer (issue 2287).
 fn list_height(max_h: f32, notes: f32, titles: usize) -> f32 {
-    list_height_under(max_h - 61. - 31., notes, titles)
+    list_height_under(max_h - 61. - TAB_STRIP_H - FOOTER_H, notes, titles)
 }
 
 /// [`list_height`] with `room` left under the search box and over the key hints.
@@ -2961,28 +3421,34 @@ fn list_height_under(room: f32, notes: f32, titles: usize) -> f32 {
     (room - notes).min(ROW_H * LIST_ROWS + TITLE_H * titles as f32).max(ROW_H * 2.)
 }
 
-/// How tall the window opens with `rows` recent items: the search box, the line under it, the list with its title and foot, and the
-/// key hints, as `render` lays them out. Its first layout corrects a difference.
+/// How tall the window opens with `rows` recent items: the search box, the line under it, the tab strip,
+/// the split list/preview body, and the key hints, as `render` lays them out. Its first layout corrects a difference.
 fn first_height(max_h: f32, rows: usize) -> f32 {
     if rows == 0 {
         return 60.;
     }
     // (the title is a 12 px line, 1.618 high, with 8 px over it and 4 under it; `TITLE_H` is only what the list's limit gives it)
     let title = 12. * 1.618 + 12.;
-    let list = (title + ROW_H * rows as f32 + 8.).min(list_height(max_h, 0., 1));
-    (61. + list + 30.).ceil().min(max_h)
+    let list = (title + PREVIEW_ROW_H * rows as f32 + 8.).max(PREVIEW_MIN_H).min(PREVIEW_LIST_MAX).min(list_height(max_h, 0., 1));
+    (61. + TAB_STRIP_H + list + FOOTER_H).ceil().min(max_h)
 }
 
 /// Small easyfiles mark shown in the HyperSearch box so users know which app owns the Alt+Space overlay (issue 2295).
-fn hypersearch_logo() -> Option<AnyElement> {
+fn hypersearch_logo(aton_active: bool) -> Option<AnyElement> {
     static LOGO: std::sync::OnceLock<Option<Arc<RenderImage>>> = std::sync::OnceLock::new();
     let img = LOGO.get_or_init(|| crate::brand::small_logo_image(40)).clone()?;
+    let tip = if aton_active {
+        format!("easyfiles · {}", t!("ATON destekli"))
+    } else {
+        "easyfiles ATON Search".to_string()
+    };
     Some(
         div()
             .id("qs-brand")
             .flex_shrink_0()
-            .opacity(0.85)
-            .tooltip(|_, cx| rf_ui::tooltip::label("easyfiles ATON Search", cx))
+            .opacity(0.88)
+            .hover(|s| s.opacity(1.))
+            .tooltip(move |_, cx| rf_ui::tooltip::text(tip.clone(), cx))
             .child(gpui::img(img).size(px(20.)).object_fit(ObjectFit::Contain))
             .into_any_element(),
     )
@@ -2992,33 +3458,69 @@ impl Render for QuickSearch {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_window(window);
         let bar = self.bar;
+        let aton_active = crate::content_search::is_aton_active();
         let query = self.input.read(cx).value().to_string();
         let n = self.items.len();
+        let visible_ix = self.visible_indices();
+        let vis_n = visible_ix.len();
+        let mut section_counts: HashMap<Section, usize> = HashMap::new();
+        for &ix in &visible_ix {
+            if let Some(it) = self.items.get(ix) {
+                *section_counts.entry(it.section).or_insert(0) += 1;
+            }
+        }
         // (the bar: room above an answer, which has no title over it)
-        let mut list = v_flex().px_2().when(list_has_foot(bar, n, self.index_building), |d| d.pb_2()).when(bar && self.items.first().is_some_and(|i| i.section == Section::Calc), |d| d.pt_2());
+        let mut list = v_flex().px_2().when(list_has_foot(bar, vis_n, self.index_building), |d| d.pb_2()).when(bar && self.items.first().is_some_and(|i| i.section == Section::Calc), |d| d.pt_2());
         let mut last: Option<Section> = None;
         let items = self.items.clone();
         // the selected row's place among the list's children (section headers in between)
         let mut child = 0;
         let mut selected_child = 0;
-        for (ix, item) in items.iter().enumerate() {
+        for ix in visible_ix.iter().copied() {
+            let item = &items[ix];
             if last != Some(item.section) {
                 last = Some(item.section);
                 if item.section == Section::Recent {
+                    let cnt = section_counts.get(&item.section).copied().unwrap_or(0);
                     // "Temizle": the recent list and what was typed are forgotten (issue 1230)
                     list = list.child(
                         h_flex()
-                            .px_2()
+                            .px_3()
                             .pt_2()
                             .pb_1()
-                            .text_xs()
+                            .gap_2()
+                            .items_center()
+                            .text_size(px(11.))
                             .text_color(p.text_tertiary)
-                            .child(div().flex_1().child(section_title(item.section)))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(if bar { section_title(item.section).to_string() } else { section_title(item.section).to_uppercase() }),
+                            )
+                            .when(!bar && cnt > 0, |d| {
+                                d.child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .rounded_full()
+                                        .bg(p.text.opacity(0.06))
+                                        .border_1()
+                                        .border_color(p.divider)
+                                        .text_size(px(10.))
+                                        .text_color(p.text_tertiary)
+                                        .child(format!("{cnt} {}", t!("öğe"))),
+                                )
+                            })
+                            .child(div().flex_1())
                             .child(
                                 div()
                                     .id("qs-forget-all")
-                                    .px_1()
-                                    .rounded(theme::RADIUS_SM)
+                                    .px(px(8.))
+                                    .py(px(2.))
+                                    .rounded(px(6.))
+                                    .when(!bar, |d| d.border_1().border_color(p.divider).bg(p.text.opacity(0.03)))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.text_secondary)
                                     .cursor_pointer()
                                     .hover(|s| s.bg(p.hover).text_color(p.text))
                                     .child(t!("Temizle"))
@@ -3027,7 +3529,36 @@ impl Render for QuickSearch {
                     );
                     child += 1;
                 } else if item.section != Section::Calc {
-                    list = list.child(div().px_2().pt_2().pb_1().text_xs().text_color(p.text_tertiary).child(section_title(item.section)));
+                    let cnt = section_counts.get(&item.section).copied().unwrap_or(0);
+                    list = list.child(
+                        h_flex()
+                            .px_3()
+                            .pt_2()
+                            .pb_1()
+                            .gap_2()
+                            .items_center()
+                            .text_size(px(11.))
+                            .text_color(p.text_tertiary)
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(if bar { section_title(item.section).to_string() } else { section_title(item.section).to_uppercase() }),
+                            )
+                            .when(!bar && cnt > 0, |d| {
+                                d.child(
+                                    div()
+                                        .px(px(6.))
+                                        .py(px(1.))
+                                        .rounded_full()
+                                        .bg(p.text.opacity(0.06))
+                                        .border_1()
+                                        .border_color(p.divider)
+                                        .text_size(px(10.))
+                                        .text_color(p.text_tertiary)
+                                        .child(format!("{cnt} {}", t!("öğe"))),
+                                )
+                            }),
+                    );
                     child += 1;
                 }
             }
@@ -3044,32 +3575,28 @@ impl Render for QuickSearch {
             };
             let hint = if sel && bar {
                 "\u{21b5}"
-            } else if sel {
-                match &item.target {
-                    Target::Path { .. } => t!("Ctrl+Enter: klasörde göster"),
-                    _ => "Enter",
-                }
             } else {
                 ""
             };
             let icon = self.icon(item, &p, cx);
             let recent = item.section == Section::Recent;
+            let kind_tag = item_kind_tag(item);
             list = list.child(
                 h_flex()
                     .id(("qs", ix))
                     .group("qs-row")
                     .relative()
-                    .h(px(if bar && sel { ROW_H + 14. } else { ROW_H }))
+                    .h(px(if bar { if sel { ROW_H + 14. } else { ROW_H } } else { PREVIEW_ROW_H }))
                     // the list has a max height and scrolls: a row that may shrink is pressed down to its icon instead when
                     // the results are taller than the list (a letter or two typed), and the rows touch (issue 4416)
                     .flex_shrink_0()
-                    .px_2()
+                    .px_3()
                     .gap_3()
                     .items_center()
-                    .rounded(if bar { px(bar_look::ROW_RADIUS) } else { px(9.) })
+                    .rounded(if bar { px(bar_look::ROW_RADIUS) } else { px(10.) })
                     .border_1()
-                    .border_color(if sel { p.accent.opacity(if bar { 0.55 } else { 0.36 }) } else { transparent_black() })
-                    .when(sel, |d| d.bg(p.accent.opacity(0.14)).child(theme::selection_pill(&p)))
+                    .border_color(if sel { p.accent.opacity(if bar { 0.50 } else { 0.48 }) } else { transparent_black() })
+                    .when(sel, |d| d.bg(p.accent.opacity(if bar { 0.14 } else { 0.12 })).child(theme::selection_pill(&p)))
                     .on_hover(cx.listener(move |this, on: &bool, _, _| {
                         if *on {
                             this.hovered_target = Some(hover_target.clone());
@@ -3083,6 +3610,7 @@ impl Render for QuickSearch {
                             let moved = this.pointer.replace(ev.position).is_some_and(|at| at != ev.position);
                             if moved && this.selected != ix {
                                 this.selected = ix;
+                                this.ensure_side_meta(cx);
                                 this.follow_preview(cx);
                                 cx.notify();
                             }
@@ -3095,6 +3623,7 @@ impl Render for QuickSearch {
                             .id(("qs-details", ix))
                             .flex_1()
                             .min_w_0()
+                            .gap(px(1.5))
                             .when(sel, |d| d.tooltip({
                                 let title = item.title.clone();
                                 let detail = item.detail.clone();
@@ -3104,7 +3633,43 @@ impl Render for QuickSearch {
                                 }
                             }))
                             .child(bar_look::title(title.clone(), &query, &p))
-                            .when(!item.detail.is_empty(), |d| d.child(div().text_xs().text_color(p.text_tertiary).truncate().child(item.detail.clone()))),
+                            .when(!item.detail.is_empty(), |d| d.child(div().text_xs().text_color(p.text_tertiary).truncate().child(item.detail.clone())))
+                            .when(!bar, |d| {
+                                d.child(
+                                    h_flex()
+                                        .gap(px(5.))
+                                        .pt(px(1.))
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .px(px(6.))
+                                                .py(px(0.5))
+                                                .rounded(px(4.))
+                                                .bg(p.text.opacity(0.06))
+                                                .border_1()
+                                                .border_color(p.text.opacity(0.08))
+                                                .text_size(px(9.5))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(p.text_secondary)
+                                                .child(kind_tag),
+                                        )
+                                        .when(recent && sel, |d| {
+                                            d.child(
+                                                div()
+                                                    .px(px(6.))
+                                                    .py(px(0.5))
+                                                    .rounded(px(4.))
+                                                    .bg(p.accent.opacity(0.12))
+                                                    .border_1()
+                                                    .border_color(p.accent.opacity(0.24))
+                                                    .text_size(px(9.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(p.accent)
+                                                    .child(t!("Son kullanılanlar")),
+                                            )
+                                        }),
+                                )
+                            }),
                     )
                     .when(!hint.is_empty(), |d| {
                         d.child(
@@ -3112,15 +3677,18 @@ impl Render for QuickSearch {
                                 .flex_shrink_0()
                                 .px(px(7.))
                                 .py(px(2.))
-                                .rounded(px(6.))
-                                .bg(p.accent.opacity(0.16))
+                                .rounded(px(5.))
+                                .bg(p.accent.opacity(0.12))
                                 .border_1()
-                                .border_color(p.accent.opacity(0.32))
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .border_color(p.accent.opacity(0.24))
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(p.accent)
                                 .child(hint),
                         )
+                    })
+                    .when(!bar && sel, |d| {
+                        d.child(div().flex_shrink_0().child(Icon::new(L::Check).size(px(14.)).text_color(p.text_secondary)))
                     })
                     // a recent item can be taken off the list: its × under the pointer, Shift+Delete on the selected row (issue 1230)
                     .when(recent, |d| {
@@ -3198,10 +3766,11 @@ impl Render for QuickSearch {
             });
         }
         // the section titles are list children too: the height they take is not a result row's
-        let titles = child - n;
-        let on_answer = matches!(self.items.get(self.selected), Some(Item { target: Target::Calc { .. }, .. }));
+        let titles = child - vis_n;
+        let selected_item = visible_ix.contains(&self.selected).then(|| self.items.get(self.selected)).flatten();
+        let on_answer = matches!(selected_item, Some(Item { target: Target::Calc { .. }, .. }));
         // (a command has no folder to be shown in and nothing to preview)
-        let on_command = matches!(self.items.get(self.selected), Some(Item { target: Target::Command { .. }, .. }));
+        let on_command = matches!(selected_item, Some(Item { target: Target::Command { .. }, .. }));
         let margin = if bar { bar_look::MARGIN } else { 0. };
         let width = if bar { bar_look::WIDTH + 2. * margin } else { WIDTH };
         let vh = window.viewport_size().height;
@@ -3216,7 +3785,11 @@ impl Render for QuickSearch {
         let notes = 26. * (self.index_building as u8 + self.index_failed as u8 + (self.index_off && n > 0) as u8 + no_matches as u8) as f32;
         // (at most LIST_ROWS rows tall, then it scrolls: with the number of files raised to 60 the window grew to most of the
         // screen's height, issue 2287)
-        let list_max = if bar { list_height_under(max_h - bar_look::FIELD_H - bar_look::FOOTER_H - 3., notes, titles).min(bar_look::LIST_MAX) } else { list_height(max_h, notes, titles) };
+        let list_max = if bar {
+            list_height_under(max_h - bar_look::FIELD_H - bar_look::FOOTER_H - 3., notes, titles).min(bar_look::LIST_MAX)
+        } else {
+            list_height(max_h, notes, titles).min(PREVIEW_LIST_MAX)
+        };
         if std::mem::take(&mut self.reveal) {
             self.scroll.scroll_to_item(selected_child);
         }
@@ -3326,28 +3899,23 @@ impl Render for QuickSearch {
                     return;
                 }
                 match key {
-                    "down" if n > 0 => {
-                        this.selected = (this.selected + 1) % n;
-                        this.reveal = true;
-                        this.follow_preview(cx);
+                    "down" if vis_n > 0 => {
+                        this.move_selection(1, cx);
                         // the keyboard stays in the search box while it walks the list, so typing keeps working (issue 2287)
                         this.input.update(cx, |s, cx| s.focus(window, cx));
                         cx.stop_propagation();
                         cx.notify();
                     }
-                    "up" if n > 0 => {
-                        this.selected = (this.selected + n - 1) % n;
-                        this.reveal = true;
-                        this.follow_preview(cx);
+                    "up" if vis_n > 0 => {
+                        this.move_selection(-1, cx);
                         this.input.update(cx, |s, cx| s.focus(window, cx));
                         cx.stop_propagation();
                         cx.notify();
                     }
                     // Tab and Shift+Tab walk the results as the arrows do (#2743)
-                    "tab" if n > 0 && !m.control && !m.alt && !m.platform => {
-                        this.selected = (this.selected + if m.shift { n - 1 } else { 1 }) % n;
-                        this.reveal = true;
-                        this.follow_preview(cx);
+                    "tab" if vis_n > 0 && !m.control && !m.alt && !m.platform => {
+                        this.move_selection(if m.shift { -1 } else { 1 }, cx);
+                        this.input.update(cx, |s, cx| s.focus(window, cx));
                         cx.stop_propagation();
                         cx.notify();
                     }
@@ -3402,21 +3970,17 @@ impl Render for QuickSearch {
                                 .when(!bar, |d| {
                                     d.child(
                                         div()
-                                            .size(px(34.))
+                                            .size(px(28.))
                                             .flex_shrink_0()
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .rounded(px(10.))
-                                            .bg(p.accent.opacity(0.14))
-                                            .border_1()
-                                            .border_color(p.accent.opacity(0.30))
-                                            .child(Icon::new(L::Search).size(icon::MD).text_color(p.accent)),
+                                            .child(Icon::new(L::Search).size(px(19.)).text_color(p.accent)),
                                     )
                                 })
                                 .when(bar, |d| {
                                     // the icon is the bar's handle: a drag moves the bar, a double click puts it back
-                                    d.child(div().id("qs-handle").flex_shrink_0().cursor_grab().children(hypersearch_logo()).on_mouse_down(
+                                    d.child(div().id("qs-handle").flex_shrink_0().cursor_grab().children(hypersearch_logo(aton_active)).on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                                             cx.stop_propagation();
@@ -3428,7 +3992,30 @@ impl Render for QuickSearch {
                                     ))
                                 })
                                 .child(div().flex_1().map(|d| if bar { d.ml(px(-10.)).text_size(px(16.)) } else { d.text_lg() }).child(crate::text_menu::input(&self.input).appearance(false)))
-                                .when(!bar, |d| d.children(hypersearch_logo()))
+                                .when(!bar && n > 0 && actions_hint, |d| {
+                                    d.child(
+                                        div()
+                                            .id("qs-header-actions")
+                                            .flex_shrink_0()
+                                            .px(px(8.))
+                                            .py(px(3.))
+                                            .rounded(px(6.))
+                                            .bg(p.text.opacity(0.06))
+                                            .border_1()
+                                            .border_color(p.divider)
+                                            .text_size(px(10.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.text_secondary)
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(p.hover).text_color(p.text))
+                                            .child("Ctrl + K")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.menu_requested = true;
+                                                cx.notify();
+                                            })),
+                                    )
+                                })
+                                .when(!bar, |d| d.children(hypersearch_logo(aton_active)))
                                 .when(bar && !query.is_empty(), |d| {
                                     d.child(
                                         div()
@@ -3449,6 +4036,46 @@ impl Render for QuickSearch {
                                 }),
                         )
                         .when(n > 0 || self.index_building || self.index_failed || no_matches, |d| d.child(div().h(px(1.)).w_full().bg(p.divider)))
+                        // Filter tab strip (standard two-pane mode)
+                        .when(!bar && n > 0, |d| {
+                            d.child(
+                                h_flex()
+                                    .h(px(TAB_STRIP_H))
+                                    .flex_shrink_0()
+                                    .px_4()
+                                    .gap(px(4.))
+                                    .items_center()
+                                    .border_b_1()
+                                    .border_color(p.divider)
+                                    .children(FilterTab::ALL.into_iter().map(|tab| {
+                                        let active = self.filter == tab;
+                                        let cnt = self.items.iter().filter(|it| tab.matches(it)).count();
+                                        let label: SharedString = if active && tab != FilterTab::All && cnt > 0 {
+                                            format!("{} · {cnt}", tab.label()).into()
+                                        } else {
+                                            tab.label().into()
+                                        };
+                                        div()
+                                            .id(("qs-tab", tab as usize))
+                                            .flex_shrink_0()
+                                            .px(px(10.))
+                                            .py(px(3.5))
+                                            .rounded(px(7.))
+                                            .cursor_pointer()
+                                            .border_1()
+                                            .border_color(if active { p.accent.opacity(0.42) } else { transparent_black() })
+                                            .bg(if active { p.accent.opacity(0.14) } else { transparent_black() })
+                                            .text_size(px(11.5))
+                                            .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                            .text_color(if active { p.text } else { p.text_tertiary })
+                                            .when(!active, |s| s.hover(|h| h.bg(p.hover).text_color(p.text_secondary)))
+                                            .child(label)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_filter(tab, cx);
+                                            }))
+                                    })),
+                            )
+                        })
                         .when(self.index_failed, |d| {
                             d.child(div().px_4().pt_2().text_xs().text_color(p.text_tertiary).child(t!("Bazı konumlar dizinlenemedi")))
                         })
@@ -3463,7 +4090,25 @@ impl Render for QuickSearch {
                         })
                         // (the list itself is the scrolled element: the scroll handle indexes its children, the section
                         // titles and the rows, so bringing the selected row into view works past the first one, issue 2287)
-                        .child(list.id("qs-list").max_h(px(list_max)).overflow_y_scroll().track_scroll(&self.scroll))
+                        .map(|d| {
+                            let list_el = list.id("qs-list").max_h(px(list_max)).overflow_y_scroll().track_scroll(&self.scroll);
+                            if bar {
+                                d.child(list_el)
+                            } else if n > 0 {
+                                let preview = self.side_preview(selected_item, &p, cx);
+                                d.child(
+                                    h_flex()
+                                        .w_full()
+                                        .min_h(px(PREVIEW_MIN_H))
+                                        .items_stretch()
+                                        .child(div().flex_1().min_w_0().child(list_el))
+                                        .child(div().w(px(1.)).flex_shrink_0().bg(p.divider))
+                                        .child(preview),
+                                )
+                            } else {
+                                d
+                            }
+                        })
                         .when(n > 0 && bar, |d| {
                             let mut hints: Vec<SharedString> = Vec::new();
                             if on_answer {
@@ -3479,41 +4124,32 @@ impl Render for QuickSearch {
                                 hints.push(format!("Ctrl+F: {}", t!("Her yerde ara")).into());
                             }
                             hints.push("\u{2191}\u{2193}  \u{21b5}  Esc".into());
-                            d.child(bar_look::footer(crate::keymap_editor::pretty(&keys), hints, &p))
+                            d.child(bar_look::footer(crate::keymap_editor::pretty(&keys), hints, aton_active, &p))
                         })
                         .when(n > 0 && !bar, |d| {
-                            let chip = |text: SharedString| {
-                                div()
-                                    .px(px(6.))
-                                    .py(px(1.5))
-                                    .rounded(px(5.))
-                                    .bg(p.text.opacity(0.06))
-                                    .border_1()
-                                    .border_color(p.text.opacity(0.08))
-                                    .text_color(p.text_secondary)
-                                    .child(text)
-                            };
+                            let show_find = find_hint && !query.trim().is_empty();
                             d.child(
                                 h_flex()
-                                    .h(px(34.))
+                                    .h(px(FOOTER_H))
                                     .px_4()
-                                    .gap_2()
+                                    .gap(px(12.))
                                     .items_center()
                                     .border_t_1()
                                     .border_color(p.divider)
-                                    .bg(p.text.opacity(0.025))
+                                    .bg(p.text.opacity(0.02))
                                     .text_xs()
                                     .text_color(p.text_tertiary)
-                                    .when(on_command, |d| d.child(chip(t!("Enter: çalıştır").into())))
+                                    .when(on_command, |d| d.child(bar_look::hint_pair(t!("Enter: çalıştır").into(), &p)))
                                     .when(!on_answer && !on_command, |d| {
-                                        d.child(chip(t!("Enter: aç").into()))
-                                            .child(chip(t!("Ctrl+Enter: klasörde göster").into()))
-                                            .child(chip(preview_hint.clone()))
+                                        d.child(bar_look::hint_pair(t!("Enter: aç").into(), &p))
+                                            .child(bar_look::hint_pair(t!("Ctrl+Enter: klasörde göster").into(), &p))
+                                            .child(bar_look::hint_pair(preview_hint.clone(), &p))
                                     })
-                                    .when(on_answer, |d| d.child(chip(format!("Enter: {}", t!("Panoya kopyala")).into())))
-                                    .when(find_hint && !query.trim().is_empty(), |d| d.child(chip(format!("Ctrl+F: {}", t!("Her yerde ara")).into())))
+                                    .when(on_answer, |d| d.child(bar_look::hint_pair(format!("Enter: {}", t!("Panoya kopyala")).into(), &p)))
+                                    .when(show_find, |d| d.child(bar_look::hint_pair(format!("Ctrl+F: {}", t!("Her yerde ara")).into(), &p)))
                                     .child(div().flex_1())
-                                    .child(chip(t!("Esc: kapat").into())),
+                                    .when(aton_active, |d| d.child(bar_look::aton_badge(&p, show_find)))
+                                    .child(bar_look::hint_pair(t!("Esc: kapat").into(), &p)),
                             )
                         }),
                 )
@@ -3601,12 +4237,13 @@ mod tests {
 
     #[test]
     fn the_window_opens_as_tall_as_its_recent_list() {
-        use super::first_height;
+        use super::{FOOTER_H, PREVIEW_LIST_MAX, PREVIEW_MIN_H, PREVIEW_ROW_H, TAB_STRIP_H, first_height, list_height};
         // nothing to show: the search box alone
         assert_eq!(first_height(800., 0), 60.);
-        // measured on the screen with eight items: 60 for the search box, 1 for the line, 407 for the list, 30 for the hints. A
-        // difference of more than 1 px makes the window change its size after it is shown.
-        assert!((first_height(800., 8) - 498.).abs() <= 1., "{}", first_height(800., 8));
+        // two-pane layout: 60 header + 1 divider + 36 tab strip + clamped list body + 36 footer
+        let expected_list = (12. * 1.618 + 12. + PREVIEW_ROW_H * 8. + 8.).max(PREVIEW_MIN_H).min(PREVIEW_LIST_MAX).min(list_height(800., 0., 1));
+        let expected = (61. + TAB_STRIP_H + expected_list + FOOTER_H).ceil();
+        assert!((first_height(800., 8) - expected).abs() <= 1., "{} vs {expected}", first_height(800., 8));
         // a low screen: the list scrolls and the window stays on it
         let low = first_height(300., 8);
         assert!(low > 60. && low <= 300., "{low}");
