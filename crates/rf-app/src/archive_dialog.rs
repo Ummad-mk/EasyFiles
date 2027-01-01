@@ -43,8 +43,12 @@ pub(crate) fn show(items: Vec<PathBuf>, dir: PathBuf, stem: String, window: &mut
     let message = format!("{} — {}: {}", crate::i18n::items(items.len()), t!("Kayıt yeri"), rf_core::history::display_name(&dir));
     let form: Rc<RefCell<Option<WeakEntity<Form>>>> = Rc::default();
     let made = form.clone();
+    let body_items = items.clone();
+    let body_dir = dir.clone();
     let body: crate::prompt::MakeBody = Box::new(move |submit, window, cx| {
-        let view = cx.new(|cx| Form::new(stem, submit, window, cx));
+        let pack_items = body_items.clone();
+        let pack_dir = body_dir.clone();
+        let view = cx.new(|cx| Form::new(stem, pack_items, pack_dir, submit, window, cx));
         *made.borrow_mut() = Some(view.downgrade());
         let (keys, enter) = (view.clone(), view.clone());
         Body {
@@ -56,17 +60,28 @@ pub(crate) fn show(items: Vec<PathBuf>, dir: PathBuf, stem: String, window: &mut
     let create = Button::new(t!("Oluştur"), Kind::Primary, move |_, _, cx| {
         let Some(view) = form.borrow().as_ref().and_then(WeakEntity::upgrade) else { return Ok(()) };
         // errors show at their field; an empty error keeps the dialog open
-        let Some((plan, keep)) = view.update(cx, |f, cx| {
+        let Some((plan, keep, manifest)) = view.update(cx, |f, cx| {
             let plan = f.plan(cx)?;
             let keep = remembered(cx.global::<Settings>().archive_choices.clone(), &plan, f.part, &f.own.read(cx).value());
-            Some((plan, keep))
+            let manifest = (f.pack_enabled
+                && plan.format == Some(Format::Zip)
+                && plan.password.is_none()
+                && plan.volume.is_none())
+            .then(|| f.manifest_entries())
+            .flatten();
+            Some((plan, keep, manifest))
         }) else {
             return Err(String::new());
         };
         if keep != cx.global::<Settings>().archive_choices {
             crate::settings::update(cx, move |s| s.archive_choices = keep);
         }
-        plan.start(items.clone(), &dir, cx);
+        if let Some(entries) = manifest {
+            let dest = dir.join(format!("{}.zip", plan.name));
+            crate::status_center::compress_zip_manifest(cx, entries, dest, plan.level);
+        } else {
+            plan.start(items.clone(), &dir, cx);
+        }
         Ok(())
     });
     crate::prompt::show_form(t!("Arşiv oluştur"), Some(message), body, vec![create, Button::cancel()], window, cx);
@@ -272,11 +287,69 @@ struct Form {
     error: Option<(Field, &'static str)>,
     /// Presses the dialog's Create (Enter in a field).
     submit: Rc<dyn Fn(&mut Window, &mut App)>,
+    /// Opt-in EasyPack preview state (inactive when `pack_preview_enabled` is false).
+    pack_enabled: bool,
+    pack_preset: rf_core::pack::PackPreset,
+    pack_items: Vec<PathBuf>,
+    pack_dir: PathBuf,
+    pack_plan: Option<rf_core::pack::PackPlan>,
+    pack_abs_by_rel: std::collections::HashMap<String, PathBuf>,
+    pack_force_include: std::collections::BTreeSet<String>,
+    pack_force_exclude: std::collections::BTreeSet<String>,
+    pack_loading: bool,
     _subs: Vec<Subscription>,
 }
 
+fn collect_pack_candidates(sources: &[PathBuf]) -> Vec<rf_core::pack::PackCandidate> {
+    use rf_core::operation::{Fingerprint, TimePrecision};
+    use rf_core::pack::PackCandidate;
+    let mut out = Vec::new();
+    let mut stack: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for src in sources {
+        if let Some(name) = src.file_name() {
+            stack.push((src.clone(), PathBuf::from(name)));
+        }
+    }
+    const MAX_ENTRIES: usize = 5_000;
+    while let Some((abs, rel)) = stack.pop() {
+        if out.len() >= MAX_ENTRIES {
+            break;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&abs) else { continue };
+        let is_link = meta.file_type().is_symlink();
+        let is_dir = meta.is_dir();
+        if is_dir && !is_link {
+            if let Ok(rd) = std::fs::read_dir(&abs) {
+                for entry in rd.flatten() {
+                    let child = entry.path();
+                    if let Some(name) = child.file_name() {
+                        let next_rel = rel.join(name);
+                        stack.push((child, next_rel));
+                    }
+                }
+            }
+            continue;
+        }
+        let modified_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as i64);
+        let size = if is_dir { 0 } else { meta.len() };
+        out.push(PackCandidate {
+            abs_path: abs,
+            rel_path: rel,
+            is_dir,
+            is_link,
+            size,
+            fingerprint: Fingerprint::from_meta(size, modified_ms, TimePrecision::SubSecond),
+        });
+    }
+    out
+}
+
 impl Form {
-    fn new(stem: String, submit: Rc<dyn Fn(&mut Window, &mut App)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(stem: String, pack_items: Vec<PathBuf>, pack_dir: PathBuf, submit: Rc<dyn Fn(&mut Window, &mut App)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| {
             let mut s = InputState::new(window, cx).placeholder(t!("Arşiv adı"));
             s.set_value(stem, window, cx);
@@ -314,7 +387,8 @@ impl Form {
         if !own_text.is_empty() {
             own.update(cx, |s, cx| s.set_value(own_text, window, cx));
         }
-        Self {
+        let pack_enabled = cx.global::<Settings>().pack_preview_enabled;
+        let mut form = Self {
             name,
             password,
             repeat,
@@ -332,12 +406,85 @@ impl Form {
             more: false,
             error: None,
             submit,
+            pack_enabled,
+            pack_preset: rf_core::pack::PackPreset::FullBackup,
+            pack_items,
+            pack_dir,
+            pack_plan: None,
+            pack_abs_by_rel: std::collections::HashMap::new(),
+            pack_force_include: std::collections::BTreeSet::new(),
+            pack_force_exclude: std::collections::BTreeSet::new(),
+            pack_loading: false,
             _subs: subs,
+        };
+        if pack_enabled {
+            form.refresh_pack_preview(cx);
         }
+        form
+    }
+
+    fn toggle_pack_entry(&mut self, rel: String, currently_included: bool, cx: &mut Context<Self>) {
+        if currently_included {
+            self.pack_force_include.remove(&rel);
+            self.pack_force_exclude.insert(rel);
+        } else {
+            self.pack_force_exclude.remove(&rel);
+            self.pack_force_include.insert(rel);
+        }
+        self.refresh_pack_preview(cx);
+    }
+
+    fn refresh_pack_preview(&mut self, cx: &mut Context<Self>) {
+        if !self.pack_enabled {
+            return;
+        }
+        let sources = self.pack_items.clone();
+        let output = self.pack_dir.join(format!("{}.zip", self.name.read(cx).value().trim()));
+        let preset = self.pack_preset;
+        let force_include = self.pack_force_include.clone();
+        let force_exclude = self.pack_force_exclude.clone();
+        self.pack_loading = true;
+        let task = cx.background_spawn(async move {
+            let candidates = collect_pack_candidates(&sources);
+            let abs_by_rel: std::collections::HashMap<String, PathBuf> = candidates
+                .iter()
+                .map(|c| (c.rel_path.to_string_lossy().replace('\\', "/"), c.abs_path.clone()))
+                .collect();
+            let plan = rf_core::pack::plan_pack(preset, &candidates, &output, &force_include, &force_exclude);
+            (plan, abs_by_rel)
+        });
+        cx.spawn(async move |this, cx| {
+            let (plan, abs_by_rel) = task.await;
+            let _ = this.update(cx, |f, cx| {
+                f.pack_plan = Some(plan);
+                f.pack_abs_by_rel = abs_by_rel;
+                f.pack_loading = false;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn format(&self) -> Option<Format> {
         self.formats.get(self.format).and_then(|f| f.1)
+    }
+
+    fn manifest_entries(&self) -> Option<Vec<rf_archive::ManifestEntry>> {
+        let plan = self.pack_plan.as_ref()?;
+        let entries: Vec<rf_archive::ManifestEntry> = plan
+            .entries
+            .iter()
+            .filter(|e| e.included)
+            .filter_map(|e| {
+                let abs_path = self.pack_abs_by_rel.get(&e.rel_path)?.clone();
+                Some(rf_archive::ManifestEntry {
+                    abs_path,
+                    rel_name: e.rel_path.clone(),
+                    expected_size: e.size,
+                })
+            })
+            .collect();
+        (!entries.is_empty()).then_some(entries)
     }
 
     /// What to make, or `None` with the wrong field marked.
@@ -686,6 +833,108 @@ impl Render for Form {
             .when(compresses(f), |d| d.child(level))
             .when(seven && self.more, |d| d.child(dict))
             .child(v_flex().gap_2().child(protect).child(split))
+            .when(self.pack_enabled && f == Some(Format::Zip), |d| {
+                use rf_core::pack::PackPreset;
+                let presets = [
+                    (PackPreset::FullBackup, t!("Tam yedek")),
+                    (PackPreset::Rust, "Rust"),
+                    (PackPreset::NodeJs, "Node.js"),
+                    (PackPreset::Python, "Python"),
+                    (PackPreset::University, t!("Üniversite")),
+                    (PackPreset::PrivateShare, t!("Özel paylaşım")),
+                ];
+                let chips = h_flex().gap_1p5().flex_wrap().children(presets.into_iter().enumerate().map(|(i, (preset, label))| {
+                    let active = self.pack_preset == preset;
+                    div()
+                        .id(("pack-preset", i))
+                        .px_2()
+                        .py_0p5()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(if active { p.accent } else { p.border })
+                        .text_xs()
+                        .cursor_pointer()
+                        .when(active, |el| el.bg(p.accent).text_color(p.accent_text))
+                        .when(!active, |el| el.bg(p.hover).text_color(p.text_secondary))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.pack_preset = preset;
+                            this.refresh_pack_preview(cx);
+                            cx.notify();
+                        }))
+                        .child(label)
+                }));
+                let summary = if self.pack_loading {
+                    note(t!("Yükleniyor…").into()).into_any_element()
+                } else if let Some(plan) = &self.pack_plan {
+                    let text = format!(
+                        "{}: {} · {}: {} · {}",
+                        t!("Dahil"),
+                        plan.included_count,
+                        t!("Hariç"),
+                        plan.excluded_count,
+                        rf_core::format::size(plan.estimated_bytes)
+                    );
+                    let warn = (plan.secret_warning_count > 0).then(|| {
+                        div()
+                            .text_xs()
+                            .text_color(p.danger)
+                            .child(format!("{} ({})", t!("Gizli anahtar veya ayar dosyasına benzeyen adlar var"), plan.secret_warning_count))
+                    });
+                    let rows: Vec<AnyElement> = plan
+                        .entries
+                        .iter()
+                        .take(40)
+                        .enumerate()
+                        .map(|(idx, entry)| {
+                            let can_toggle = rf_core::pack::PackPlan::can_override(entry) && !entry.rel_path.is_empty();
+                            let rel_for_click = entry.rel_path.clone();
+                            let inc = entry.included;
+                            let display_name = if entry.rel_path.is_empty() { "…".to_string() } else { entry.rel_path.clone() };
+                            let mark = if inc { "[x]" } else { "[ ]" };
+                            h_flex()
+                                .id(("pack-row", idx))
+                                .gap_1p5()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(theme::RADIUS_SM)
+                                .text_xs()
+                                .when(can_toggle, |el| {
+                                    el.cursor_pointer().hover(|s| s.bg(p.hover)).on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_pack_entry(rel_for_click.clone(), inc, cx);
+                                    }))
+                                })
+                                .text_color(if inc { p.text } else { p.text_tertiary })
+                                .child(div().flex_shrink_0().child(mark))
+                                .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(display_name))
+                                .into_any_element()
+                        })
+                        .collect();
+                    let list = (!rows.is_empty()).then(|| {
+                        div()
+                            .id("pack-entry-list")
+                            .max_h(px(140.))
+                            .overflow_y_scroll()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.border)
+                            .p_1()
+                            .child(v_flex().gap_0p5().children(rows))
+                    });
+                    v_flex().gap_1().child(note(text.into())).children(warn).children(list).into_any_element()
+                } else {
+                    div().into_any_element()
+                };
+                d.child(
+                    v_flex()
+                        .gap_2()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(p.divider)
+                        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(p.text_secondary).child(t!("Arşiv önizleme")))
+                        .child(chips)
+                        .child(summary),
+                )
+            })
     }
 }
 
