@@ -973,4 +973,41 @@ mod tests {
         assert_eq!(p.steps.len(), 20_000);
         assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
     }
+
+    // F0-01 baseline: pin overlapping enabled rules, disabled rules and collision numbering together.
+    #[test]
+    #[cfg_attr(not(windows), ignore = "Windows paths and APIs; a Unix test comes when the Mac port uses this")]
+    fn baseline_overlapping_rules_and_collisions_keep_first_rule_and_number_names() {
+        let mut disabled = rule(1, "off", vec![ext(&["pdf"])], Action::MoveTo { folder: PathBuf::from(r"D:\Off") });
+        disabled.enabled = false;
+        let rules = [
+            disabled,
+            rule(2, "reports", vec![Condition::Name { op: NameOp::Contains, text: "report".into() }, ext(&["pdf"])], Action::MoveTo { folder: PathBuf::from(r"D:\Reports") }),
+            rule(3, "all-pdfs", vec![ext(&["pdf"])], Action::MoveTo { folder: PathBuf::from(r"D:\AllPdfs") }),
+            rule(4, "fallback", vec![], Action::MoveTo { folder: PathBuf::from(r"D:\Other") }),
+        ];
+        let mut sub_report = file(&format!(r"{DL}\sub"), "report.pdf");
+        sub_report.kind = FileKind::Document;
+        let mut sub_rule = rules[1].clone();
+        sub_rule.subfolders = true;
+        let rules = [rules[0].clone(), sub_rule, rules[2].clone(), rules[3].clone()];
+        let facts = [
+            file(DL, "report.pdf"),
+            sub_report,
+            file(DL, "notes.pdf"),
+            file(DL, "readme.txt"),
+        ];
+        let existing = [r"D:\Reports\report.pdf", r"D:\Reports\report (2).pdf"];
+        let p = run(&rules, &facts, &existing);
+        assert_eq!(
+            moved(&p),
+            [
+                (format!(r"{DL}\report.pdf"), r"D:\Reports\report (3).pdf".to_string()),
+                (format!(r"{DL}\sub\report.pdf"), r"D:\Reports\report (4).pdf".to_string()),
+                (format!(r"{DL}\notes.pdf"), r"D:\AllPdfs\notes.pdf".to_string()),
+                (format!(r"{DL}\readme.txt"), r"D:\Other\readme.txt".to_string()),
+            ]
+        );
+        assert_eq!(p.steps.iter().map(|s| s.rule_id).collect::<Vec<_>>(), [2, 2, 3, 4]);
+    }
 }

@@ -90,6 +90,12 @@ impl RulesFile {
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
+        // Keep a backup of the previous valid rules file before replacing it (F0-04 / FL-01).
+        if path.exists() {
+            let mut bak = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+            bak.push(".bak");
+            let _ = std::fs::copy(path, path.with_file_name(bak));
+        }
         let tmp = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), *n));
         // never replace the real file with an empty one if serialization fails
         let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
@@ -301,5 +307,53 @@ mod tests {
         assert!(f.has_auto());
         f.rules[0].enabled = false;
         assert!(!f.has_auto());
+    }
+
+    // F0-01 baseline: pin the version 1 rules file format so later Flow migrations preserve it.
+    #[test]
+    fn baseline_v1_rules_fixture_loads_with_order_ids_and_disabled_state() {
+        let dir = temp("baseline-v1");
+        let path = dir.join("organizer.json");
+        let json = r#"{
+  "version": 1,
+  "auto_enabled": false,
+  "next_id": 4,
+  "rules": [
+    {
+      "id": 2,
+      "name": "Disabled PDF rule",
+      "enabled": false,
+      "folder": "C:\\Users\\Ali\\Downloads",
+      "subfolders": false,
+      "join": "all",
+      "conditions": [{ "type": "extension", "list": ["pdf"] }],
+      "action": { "type": "move_to", "folder": "D:\\Old" },
+      "auto": false
+    },
+    {
+      "id": 3,
+      "name": "Reports",
+      "enabled": true,
+      "folder": "C:\\Users\\Ali\\Downloads",
+      "subfolders": true,
+      "join": "any",
+      "conditions": [
+        { "type": "name", "op": "contains", "text": "rapor" },
+        { "type": "extension", "list": ["pdf", "docx"] }
+      ],
+      "action": { "type": "move_to_template", "template": "D:\\Archive\\{year}\\{month}" },
+      "auto": false
+    }
+  ]
+}"#;
+        std::fs::write(&path, json).unwrap();
+        let LoadOutcome::Loaded(f) = RulesFile::load(&path) else { panic!("baseline v1 rules should load") };
+        assert_eq!(f.version, 1);
+        assert!(!f.auto_enabled);
+        assert_eq!(f.next_id, 4);
+        assert_eq!(f.rules.iter().map(|r| (r.id, r.enabled)).collect::<Vec<_>>(), [(2, false), (3, true)]);
+        assert_eq!(f.rules[1].join, Join::Any);
+        assert!(f.rules[1].subfolders);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
