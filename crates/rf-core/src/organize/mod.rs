@@ -16,11 +16,14 @@ macro_rules! T {
     };
 }
 
+pub mod flow;
 pub mod plan;
 pub mod rule;
 pub mod safety;
 pub mod store;
 pub mod summary;
+
+pub use flow::{ConflictPolicy, ExprMatch, Flow, FlowCondition, FlowExpr, FlowPreview, FlowStep, FlowTrigger, MAX_ZONE_BYTES, Provenance, SimpleSpec, SiteMatch, eval_expr, host_matches, parse_zone_identifier, preview_flow, split_segments, try_decompile_simple};
 
 pub use plan::{Dest, Plan, PlanContext, SkipReason, Skipped, Step, Unusable, numbered_name, plan, preview_dest};
 pub use rule::{Action, Cmp, Condition, FileFact, FileKind, Join, NameOp, Rule, RuleProblem, TEMPLATE_VARS, TimeField};
