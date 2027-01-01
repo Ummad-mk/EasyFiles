@@ -2447,6 +2447,289 @@ pub fn convert(
 }
 
 /// [`compress`] with options. With a password zip uses AES-256 and 7z uses AES-256 plus
+/// One explicit file entry for [`compress_zip_manifest`] (PK-04).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManifestEntry {
+    pub abs_path: PathBuf,
+    pub rel_name: String,
+    pub expected_size: u64,
+}
+
+/// Limits for [`verify_archive_bounded`] (EH-03). Keeps decompression tests
+/// bounded in entries, expanded bytes, expansion ratio and wall time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DecodeLimits {
+    pub max_entries: usize,
+    pub max_expanded_bytes: u64,
+    pub max_ratio: u64,
+    pub max_time: std::time::Duration,
+}
+
+impl Default for DecodeLimits {
+    fn default() -> Self {
+        Self {
+            max_entries: 50_000,
+            max_expanded_bytes: 2 * 1024 * 1024 * 1024,
+            max_ratio: 100,
+            max_time: std::time::Duration::from_secs(30),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecodeStatus {
+    Ok,
+    LimitExceeded,
+    Cancelled,
+    Corrupt,
+    Encrypted,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodeReport {
+    pub status: DecodeStatus,
+    pub entries_checked: usize,
+    pub bytes_decoded: u64,
+    pub detail: Option<String>,
+}
+
+/// Streams archive members into a counting sink without writing anything to
+/// disk (EH-03). Stops immediately if any limit or `cancelled` fires.
+///
+/// Only verifies stream decoding; it does not prove a file matches an external
+/// trusted digest manifest.
+pub fn verify_archive_bounded(path: &Path, limits: DecodeLimits, cancelled: &dyn Fn() -> bool) -> DecodeReport {
+    let started = std::time::Instant::now();
+    let archive_bytes = match fs::metadata(path) {
+        Ok(m) => m.len().max(1),
+        Err(e) => {
+            return DecodeReport { status: DecodeStatus::Corrupt, entries_checked: 0, bytes_decoded: 0, detail: Some(e.to_string()) };
+        }
+    };
+    let kind = kind_of(path);
+    if kind != Some(Kind::Zip) {
+        return DecodeReport {
+            status: DecodeStatus::Unsupported,
+            entries_checked: 0,
+            bytes_decoded: 0,
+            detail: Some("bounded decode currently supports ZIP archives".into()),
+        };
+    }
+    let file = match File::open(path) {
+        Ok(f) => f,
+        Err(e) => {
+            return DecodeReport { status: DecodeStatus::Corrupt, entries_checked: 0, bytes_decoded: 0, detail: Some(e.to_string()) };
+        }
+    };
+    let mut zip = match zip::ZipArchive::new(BufReader::new(file)) {
+        Ok(z) => z,
+        Err(e) => {
+            return DecodeReport { status: DecodeStatus::Corrupt, entries_checked: 0, bytes_decoded: 0, detail: Some(e.to_string()) };
+        }
+    };
+    if zip.len() > limits.max_entries {
+        return DecodeReport {
+            status: DecodeStatus::LimitExceeded,
+            entries_checked: 0,
+            bytes_decoded: 0,
+            detail: Some(format!("entry count {} exceeds limit {}", zip.len(), limits.max_entries)),
+        };
+    }
+    let max_by_ratio = archive_bytes.saturating_mul(limits.max_ratio.max(1));
+    let mut total_decoded = 0u64;
+    let mut checked = 0usize;
+    let mut buf = vec![0u8; 64 * 1024];
+    for i in 0..zip.len() {
+        if cancelled() {
+            return DecodeReport { status: DecodeStatus::Cancelled, entries_checked: checked, bytes_decoded: total_decoded, detail: None };
+        }
+        if started.elapsed() > limits.max_time {
+            return DecodeReport {
+                status: DecodeStatus::LimitExceeded,
+                entries_checked: checked,
+                bytes_decoded: total_decoded,
+                detail: Some("time limit exceeded".into()),
+            };
+        }
+        let mut member = match zip.by_index(i) {
+            Ok(m) => m,
+            Err(zip::result::ZipError::UnsupportedArchive(_)) => {
+                return DecodeReport { status: DecodeStatus::Encrypted, entries_checked: checked, bytes_decoded: total_decoded, detail: None };
+            }
+            Err(e) => {
+                return DecodeReport { status: DecodeStatus::Corrupt, entries_checked: checked, bytes_decoded: total_decoded, detail: Some(e.to_string()) };
+            }
+        };
+        if member.encrypted() {
+            return DecodeReport { status: DecodeStatus::Encrypted, entries_checked: checked, bytes_decoded: total_decoded, detail: None };
+        }
+        if !member.is_dir() {
+            loop {
+                if cancelled() {
+                    return DecodeReport { status: DecodeStatus::Cancelled, entries_checked: checked, bytes_decoded: total_decoded, detail: None };
+                }
+                if started.elapsed() > limits.max_time {
+                    return DecodeReport {
+                        status: DecodeStatus::LimitExceeded,
+                        entries_checked: checked,
+                        bytes_decoded: total_decoded,
+                        detail: Some("time limit exceeded".into()),
+                    };
+                }
+                let n = match member.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) => {
+                        return DecodeReport { status: DecodeStatus::Corrupt, entries_checked: checked, bytes_decoded: total_decoded, detail: Some(e.to_string()) };
+                    }
+                };
+                total_decoded = total_decoded.saturating_add(n as u64);
+                if total_decoded > limits.max_expanded_bytes {
+                    return DecodeReport {
+                        status: DecodeStatus::LimitExceeded,
+                        entries_checked: checked,
+                        bytes_decoded: total_decoded,
+                        detail: Some("expanded byte limit exceeded".into()),
+                    };
+                }
+                if total_decoded > max_by_ratio {
+                    return DecodeReport {
+                        status: DecodeStatus::LimitExceeded,
+                        entries_checked: checked,
+                        bytes_decoded: total_decoded,
+                        detail: Some("expansion ratio limit exceeded".into()),
+                    };
+                }
+            }
+        }
+        checked += 1;
+    }
+    DecodeReport { status: DecodeStatus::Ok, entries_checked: checked, bytes_decoded: total_decoded, detail: None }
+}
+
+fn stream_crc32(path: &Path) -> Result<(u64, u32)> {
+    let mut f = File::open(path)?;
+    let mut hasher = crc32fast::Hasher::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut bytes = 0u64;
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        bytes = bytes.saturating_add(n as u64);
+    }
+    Ok((bytes, hasher.finalize()))
+}
+
+/// Writes a ZIP archive from an explicit entry list without re-enumerating any
+/// directory after preview (PK-04). Rechecks input existence and size, records
+/// each source CRC32, stages into a `.part` sibling, reopens and verifies every
+/// member's name, byte count and CRC32 match, and only then publishes `dest_archive`.
+pub fn compress_zip_manifest(
+    manifest: &[ManifestEntry],
+    dest_archive: &Path,
+    level: u32,
+    progress: &mut dyn FnMut(Progress),
+    cancelled: &dyn Fn() -> bool,
+) -> Result<CompressStats> {
+    if manifest.is_empty() {
+        bail!(crate::tr::tr("Sıkıştırılacak öğe yok"));
+    }
+    let mut seen = HashSet::new();
+    let mut items = Vec::with_capacity(manifest.len());
+    let mut expected_members: Vec<(String, u64, u32)> = Vec::with_capacity(manifest.len());
+    for entry in manifest {
+        let rel = entry.rel_name.replace('\\', "/");
+        if rel.is_empty() || rel.starts_with('/') || rel.split('/').any(|s| s == ".." || s.is_empty()) {
+            bail!("Invalid manifest path: {rel}");
+        }
+        if !seen.insert(rel.to_ascii_lowercase()) {
+            bail!("Duplicate manifest entry: {rel}");
+        }
+        let meta = fs::symlink_metadata(&entry.abs_path)?;
+        if meta.file_type().is_symlink() || meta.is_dir() {
+            bail!("Manifest entry must be a regular file: {}", entry.abs_path.display());
+        }
+        if meta.len() != entry.expected_size {
+            bail!("Manifest entry changed since preview: {rel}");
+        }
+        let (read_bytes, crc) = stream_crc32(&entry.abs_path)?;
+        if read_bytes != entry.expected_size {
+            bail!("Manifest entry changed while reading: {rel}");
+        }
+        expected_members.push((rel.clone(), read_bytes, crc));
+        items.push(Item {
+            path: entry.abs_path.clone(),
+            name: rel,
+            is_dir: false,
+            size: meta.len(),
+            mtime: meta.modified().ok(),
+            mode: 0,
+        });
+    }
+    let dest_archive = &*exact(dest_archive);
+    if let Some(parent) = dest_archive.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let (final_path, _writing) = claim_path(dest_archive, false);
+    let part = part_path(&final_path);
+    let total: u64 = items.iter().map(|i| i.size).sum();
+    let mut ctx = CompressCtx { progress, cancelled, done: 0, total, last_emit: 0, was_cancelled: false, current: String::new() };
+    let file = create_part(&part).with_context(|| crate::tr::tr("Oluşturulamadı: {path}").replace("{path}", &part.display().to_string()))?;
+    let mut part_writer = Part::One(file, part.clone());
+    if let Err(e) = write_zip(&items, &mut part_writer, level.min(9), None, &mut ctx) {
+        drop(part_writer);
+        let _ = fs::remove_file(&part);
+        return Err(e);
+    }
+    drop(part_writer);
+    // Reopen staged output and verify every expected member name, size and CRC32 before publishing.
+    let reader = fs::File::open(&part)?;
+    let mut archive = zip::ZipArchive::new(reader)?;
+    if archive.len() != expected_members.len() {
+        let _ = fs::remove_file(&part);
+        bail!("Staged archive member count mismatch");
+    }
+    let mut actual_members: Vec<(String, u64, u32)> = Vec::with_capacity(archive.len());
+    let mut vbuf = vec![0u8; 64 * 1024];
+    for i in 0..archive.len() {
+        let mut member = archive.by_index(i)?;
+        let name = member.name()?.replace('\\', "/");
+        let mut hasher = crc32fast::Hasher::new();
+        let mut bytes = 0u64;
+        loop {
+            let n = member.read(&mut vbuf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&vbuf[..n]);
+            bytes = bytes.saturating_add(n as u64);
+        }
+        actual_members.push((name, bytes, hasher.finalize()));
+    }
+    drop(archive);
+    expected_members.sort_by(|a, b| a.0.cmp(&b.0));
+    actual_members.sort_by(|a, b| a.0.cmp(&b.0));
+    if actual_members != expected_members {
+        let _ = fs::remove_file(&part);
+        bail!("Staged archive member verification mismatch");
+    }
+    let archive_bytes = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+    let path = rename_free(&part, dest_archive, true)
+        .with_context(|| crate::tr::tr("Arşiv kaydedilemedi: {path}").replace("{path}", &final_path.display().to_string()))?;
+    ctx.emit(true);
+    Ok(CompressStats {
+        path,
+        files: items.len() as u64,
+        dirs: 0,
+        bytes: total,
+        archive_bytes,
+    })
+}
+
 /// header encryption (file names hidden); tar.zst cannot be encrypted and fails with
 /// "Bu biçim parolayı desteklemiyor".
 pub fn compress_with(
@@ -5739,6 +6022,70 @@ mod tests {
         assert!(own_zip(&zip_path, &Options::default()).is_none(), "expected zip::ZipArchive fallback path");
         let res = extract_zip(&zip_path, &dest, &Options::default(), &collision::CollisionFilter::default(), &mut |_| {}, &|| false);
         assert!(res.is_err(), "crafted ZIP64 (zip fallback) must fail cleanly without panicking");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compress_zip_manifest_verifies_exact_members_and_refuses_changed_or_unsafe_entries() {
+        let dir = std::env::temp_dir().join(format!("rf-pack-manifest-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        let a = dir.join("src").join("main.rs");
+        fs::write(&a, b"fn main() {}\n").unwrap();
+        let size = fs::metadata(&a).unwrap().len();
+        let out = dir.join("bundle.zip");
+
+        // Rejects parent traversal.
+        let bad_rel = [ManifestEntry { abs_path: a.clone(), rel_name: "../escape.rs".into(), expected_size: size }];
+        assert!(compress_zip_manifest(&bad_rel, &out, 6, &mut |_| {}, &|| false).is_err());
+
+        // Rejects changed size since preview.
+        let stale = [ManifestEntry { abs_path: a.clone(), rel_name: "src/main.rs".into(), expected_size: size + 1 }];
+        assert!(compress_zip_manifest(&stale, &out, 6, &mut |_| {}, &|| false).is_err());
+
+        // An extra file added after preview never slips in because directories are not re-enumerated.
+        fs::write(dir.join("src").join("added_later.rs"), b"secret").unwrap();
+        let good = [ManifestEntry { abs_path: a, rel_name: "src/main.rs".into(), expected_size: size }];
+        let stats = compress_zip_manifest(&good, &out, 6, &mut |_| {}, &|| false).expect("manifest zip succeeds");
+        assert_eq!(stats.files, 1);
+        let listed = list(&stats.path).expect("list created zip");
+        assert_eq!(listed.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["src/main.rs"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_archive_bounded_decodes_valid_zip_and_enforces_entry_byte_and_ratio_limits() {
+        let dir = std::env::temp_dir().join(format!("rf-health-decode-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("zeros.bin");
+        let payload = vec![0u8; 256 * 1024];
+        fs::write(&src, &payload).unwrap();
+        let zip_path = dir.join("bomb.zip");
+        let stats = compress_zip_manifest(
+            &[ManifestEntry { abs_path: src, rel_name: "zeros.bin".into(), expected_size: payload.len() as u64 }],
+            &zip_path,
+            9,
+            &mut |_| {},
+            &|| false,
+        )
+        .unwrap();
+        let ok = verify_archive_bounded(&stats.path, DecodeLimits { max_ratio: 1000, ..Default::default() }, &|| false);
+        assert_eq!(ok.status, DecodeStatus::Ok);
+        assert_eq!(ok.entries_checked, 1);
+        assert_eq!(ok.bytes_decoded, payload.len() as u64);
+
+        let by_entries = verify_archive_bounded(&stats.path, DecodeLimits { max_entries: 0, ..Default::default() }, &|| false);
+        assert_eq!(by_entries.status, DecodeStatus::LimitExceeded);
+
+        let by_bytes = verify_archive_bounded(&stats.path, DecodeLimits { max_expanded_bytes: 1024, ..Default::default() }, &|| false);
+        assert_eq!(by_bytes.status, DecodeStatus::LimitExceeded);
+
+        let by_ratio = verify_archive_bounded(&stats.path, DecodeLimits { max_ratio: 2, ..Default::default() }, &|| false);
+        assert_eq!(by_ratio.status, DecodeStatus::LimitExceeded);
+
+        let cancelled = verify_archive_bounded(&stats.path, DecodeLimits::default(), &|| true);
+        assert_eq!(cancelled.status, DecodeStatus::Cancelled);
         let _ = fs::remove_dir_all(&dir);
     }
 }
