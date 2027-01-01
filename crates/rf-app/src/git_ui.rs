@@ -57,6 +57,8 @@ fn show_sync_menu(view: View, root: PathBuf, remote: Option<String>, ahead: u32,
     }
     {
         let (view, root) = (view.clone(), root.clone());
+        let dash_root = root.clone();
+        items.push(Item::action(t!("Depo paneli…"), MenuIcon::Lucide(L::GitBranch), move |_, cx| crate::git_dashboard::open(dash_root.clone(), cx)));
         items.push(Item::action(t!("Değişiklikleri kaydet (commit)…"), MenuIcon::Lucide(L::GitCommitHorizontal), move |window, cx| commit_dialog(view.clone(), root.clone(), window, cx)));
     }
     {
