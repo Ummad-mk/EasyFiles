@@ -299,7 +299,8 @@ impl Render for VaultView {
                                 .on_click(cx.listener(|v, _, window, cx| v.lock_now(window, cx)))
                                 .child(t!("Kilitle")),
                         )
-                    }),
+                    })
+                    .child(theme::close_window_button("vault-close", &p)),
             )
             .when(!PRODUCTION_REVIEW_COMPLETE, |d| {
                 d.child(

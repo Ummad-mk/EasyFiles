@@ -23,7 +23,7 @@ use crate::t;
 
 mod auto;
 mod editor;
-mod flow_tester;
+pub(crate) mod flow_tester;
 pub mod page;
 mod preview;
 

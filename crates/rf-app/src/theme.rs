@@ -763,6 +763,21 @@ pub fn pill_insets(above: bool, below: bool) -> (f32, f32) {
 }
 
 pub use rf_ui::tokens::radius::{MEDIUM as RADIUS, SMALL as RADIUS_SM};
+
+/// Standard header close (`×`) button for frameless standalone tool windows.
+pub fn close_window_button(id: &'static str, p: &Palette) -> AnyElement {
+    div()
+        .id(id)
+        .p_1p5()
+        .flex_shrink_0()
+        .rounded(RADIUS_SM)
+        .cursor_pointer()
+        .hover(|s| s.bg(p.hover))
+        .tooltip(|_, cx| rf_ui::tooltip::label(crate::t!("Kapat"), cx))
+        .child(rf_ui::Icon::new(rf_ui::IconName::X).size(rf_ui::tokens::icon::SM).text_color(p.text_secondary))
+        .on_click(|_, window, _| window.remove_window())
+        .into_any_element()
+}
 pub const ROW_H: Pixels = px(30.);
 pub use rf_ui::tokens::caption::HEIGHT as TITLEBAR_H;
 

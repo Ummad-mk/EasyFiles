@@ -301,6 +301,75 @@ from their Actions menu. Copies marked private by their source are skipped.
 
 <img alt="EasyFiles showing a folder of wallpapers in grid view with one selected and shown in the preview pane on the right, in black and emerald-green theme" src="docs/readme/grid.png" width="100%">
 
+## Optional tools & ATON Search
+
+Every tool below is **off by default** and does zero background work until you turn it on. You can
+launch or enable them directly from **Home › New tools** or from **Settings › System › Performance › Optional tools**.
+
+### ATON Search (`Alt`+`Space`)
+
+The quick-search overlay uses a two-pane layout with a live side preview:
+
+- **Filter tabs:** switch between `All`, `Files`, `Apps`, `Web`, and `Recent` with live result counts.
+- **Side preview pane:** shows file size, bounded folder item counts, relative modified time, parent folder, a one-click **Copy path / Copy link** box, and action pills (`Enter Open`, `Ctrl+Enter Show in folder`, `Ctrl+Space Preview`, and `Ctrl+Shift+Enter Run as administrator` for apps).
+- **Actions menu:** click **`Ctrl + K`** (or right-click any row) to open the full actions menu.
+- **Compact bar mode:** still available under Settings › ATON Search.
+- **Full-text content indexing (optional):** enable **File content search index** in Optional tools to index supported text and code files in the background using Tantivy without affecting filename search. Turn on **ATON search engine (experimental)** alongside it to use the pure-Rust ATON engine (stored separately in `content_aton/`; shows a **Powered by ATON** badge in the search footer). Excluded folders and `*.easyvault` paths are never indexed or returned.
+
+### Flow rules & preview mode
+
+Automatically sort incoming files (for example, organizing Downloads into folders by type or date) and test rules safely before moving anything:
+
+- **Where to set up rules:** click **Rules** on **Home › New tools**, on **Settings › System › Performance › Optional tools › Flow preview mode**, or open **Settings › Organizer**.
+- **How to create a rule:** click **New rule** (or **Try example rule** when empty), pick a watched folder (e.g. `Downloads`), choose what matches (e.g. images or PDFs), and choose the destination template (e.g. `Pictures\{year}\{month}`).
+- **How to test without touching files:** turn on **Flow preview mode**, click **Test** (from Optional tools, Organizer, or Home), and enter or click a sample filename such as `FA24-BSE-094 OS A1.pdf`, `Invoice_2027-01.pdf`, or `vacation_photo.jpg`. The tester shows which rule matches first and the simulated destination path without moving a single file.
+- **Undo:** every Organizer run can be undone from the Status Center.
+
+### Collections
+
+Virtual groups that collect matching files **without copying or moving them**:
+
+- Open **Collections** from Home or Optional tools (after enabling it).
+- Create a **manual** collection (empty query) or a **smart** collection using search syntax such as `ext:pdf`, `ext:rs,md,toml`, or `ext:zip,exe,msi`.
+- Click the built-in examples (**Recent PDFs**, **Modified Git files**, **Received downloads**) to try one immediately, and click **Export** to copy your collections as JSON.
+
+### Workspaces
+
+Save project links, split-pane ratios, and layout preferences together:
+
+- Open **Workspaces** from Home or Optional tools.
+- Click one of the starter templates (**University**, **Development**, or **Photography**) or type a custom name and click **Save**.
+- Export your workspace definitions as JSON with **Export**. Files written by a newer schema version open safely as read-only.
+
+### Operation history log
+
+A recovery journal for completed file moves, copies, batch renames, and recycles:
+
+- Turn on **Operation history log** in Optional tools, then click **Open** (also accessible from the Status Center).
+- Filter by `All`, `Move`, `Copy`, `Rename batch`, `Recycle`, or `Needs review`.
+- Expand any operation to inspect exact before/after paths (including collision-renamed targets such as `Report.pdf → Archive\Report (2).pdf`) and click **Copy summary** for a redacted JSON summary.
+
+### File integrity check
+
+Read-only verification for SHA-256 manifests, archives, and Windows shortcuts:
+
+- **SHA-256 manifest:** enter a folder (e.g. `C:\Backups\Photos`) and manifest file (e.g. `C:\Backups\Photos\SHA256SUMS`), then click **Verify**.
+- **Archive integrity:** enter a `.zip` / `.7z` path (e.g. `D:\Downloads\archive.zip`) in the first box and click **Check archive** to detect corruption within bounded limits.
+- **Shortcut check:** enter a `.lnk` path (e.g. `C:\Users\Public\Desktop\App.lnk`) in the first box and click **Check shortcut** to verify its target exists.
+- The empty state includes clickable example cards that fill sample paths in one click. Files inside scanned roots are never modified.
+
+### Folder sync
+
+Preview differences between two folders safely and run bounded one-way copies:
+
+- Enter a left folder (e.g. `C:\Work\Docs`) and right folder (e.g. `D:\Backup\Docs`). Identical and nested folders are rejected automatically.
+- Click **Preview** to inspect missing or changed files without writing anything.
+- Click **Run one-way** to stage and copy changes from left to right using a deterministic base checkpoint.
+
+### Archive preview
+
+Enable **Archive preview** in Optional tools to review included and excluded files (with per-file overrides) before creating an archive from the context menu.
+
 ## DirectLook
 
 Select a file and press <kbd>Space</kbd>: video and audio with their own player, images, text and

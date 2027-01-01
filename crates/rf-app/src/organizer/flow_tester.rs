@@ -99,9 +99,61 @@ impl Render for FlowTesterView {
         let now_ms = super::now_ms();
 
         let body: AnyElement = if typed.is_empty() {
-            div().p_4().text_sm().text_color(p.text_secondary).child(t!("Önizlemek için bir dosya adı yazın.")).into_any_element()
+            let sample = |id: &'static str, name: &'static str| {
+                div()
+                    .id(id)
+                    .px_2p5()
+                    .py_1()
+                    .rounded(theme::RADIUS_SM)
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.text.opacity(0.03))
+                    .text_xs()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .on_click(cx.listener(move |v, _, window, cx| {
+                        v.input.update(cx, |s, cx| s.set_value(name, window, cx));
+                        v.refresh_provenance(cx);
+                        cx.notify();
+                    }))
+                    .child(name)
+            };
+            v_flex()
+                .p_4()
+                .gap_2p5()
+                .child(div().text_sm().text_color(p.text_secondary).child(t!("Önizlemek için bir dosya adı yazın.")))
+                .child(div().text_xs().text_color(p.text_tertiary).child(t!("Örnek dosya adları (tıklayıp test edin):")))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(sample("fl-ex-1", "FA24-BSE-094 OS A1.pdf"))
+                        .child(sample("fl-ex-2", "Invoice_2027-01.pdf"))
+                        .child(sample("fl-ex-3", "vacation_photo.jpg")),
+                )
+                .into_any_element()
         } else if rules.is_empty() {
-            div().p_4().text_sm().text_color(p.text_secondary).child(t!("Henüz kural yok")).into_any_element()
+            v_flex()
+                .p_4()
+                .gap_2p5()
+                .child(div().text_sm().text_color(p.text_secondary).child(t!("Henüz kural yok")))
+                .child(div().text_xs().text_color(p.text_tertiary).child(t!("Örnek: İndirilenler klasöründeki resimler Resimler\\{year}\\{month} klasörüne gitsin.")))
+                .child(
+                    h_flex().child(
+                        div()
+                            .id("fl-open-rules")
+                            .px_3()
+                            .py_1p5()
+                            .rounded(theme::RADIUS_SM)
+                            .bg(p.accent)
+                            .text_color(p.accent_text)
+                            .text_xs()
+                            .cursor_pointer()
+                            .on_click(|_, _, cx| crate::settings_view::open_page(crate::settings_view::Page::Organizer, cx))
+                            .child(t!("Kuralları aç")),
+                    ),
+                )
+                .into_any_element()
         } else {
             let mut winner_seen = false;
             let rows: Vec<AnyElement> = rules
@@ -187,7 +239,23 @@ impl Render for FlowTesterView {
                     .border_b_1()
                     .border_color(p.divider)
                     .child(Icon::new(L::WandSparkles).size(icon::MD).text_color(p.text_secondary))
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t!("Dosya adı test et"))),
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t!("Dosya adı test et")))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("fl-hdr-rules")
+                            .px_2p5()
+                            .py_1()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.border)
+                            .text_xs()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.hover))
+                            .on_click(|_, _, cx| crate::settings_view::open_page(crate::settings_view::Page::Organizer, cx))
+                            .child(t!("Kurallar")),
+                    )
+                    .child(theme::close_window_button("fl-close", &p)),
             )
             .child(
                 div()

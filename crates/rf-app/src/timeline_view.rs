@@ -196,7 +196,30 @@ impl Render for TimelineView {
         let body: AnyElement = if self.loading {
             div().flex_1().flex().items_center().justify_center().text_sm().text_color(p.text_secondary).child(t!("Yükleniyor…")).into_any_element()
         } else if headers.is_empty() {
-            div().flex_1().flex().items_center().justify_center().text_sm().text_color(p.text_secondary).child(t!("Kayıtlı işlem yok")).into_any_element()
+            v_flex()
+                .flex_1()
+                .p_6()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .text_center()
+                .child(Icon::new(L::Clock).size(px(22.)).text_color(p.text_tertiary))
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text).child(t!("Kayıtlı işlem yok")))
+                .child(div().max_w(px(460.)).text_xs().text_color(p.text_secondary).child(t!("Dosyalarınız bu araç açıkken taşındığında, kopyalandığında veya yeniden adlandırıldığında burada listelenir.")))
+                .child(
+                    div()
+                        .mt_1()
+                        .px_3()
+                        .py_1p5()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(p.border)
+                        .bg(p.text.opacity(0.03))
+                        .text_xs()
+                        .text_color(p.text_tertiary)
+                        .child(t!("Örnek: Rapor.pdf → Arşiv\\Rapor (2).pdf (çakışma korumalı)")),
+                )
+                .into_any_element()
         } else {
             let rows: Vec<AnyElement> = headers
                 .into_iter()
@@ -342,7 +365,8 @@ impl Render for TimelineView {
                             .hover(|s| s.bg(p.hover))
                             .on_click(cx.listener(|v, _, _, cx| v.reload(cx)))
                             .child(t!("Yenile")),
-                    ),
+                    )
+                    .child(theme::close_window_button("tl-close", &p)),
             )
             .child(
                 h_flex()

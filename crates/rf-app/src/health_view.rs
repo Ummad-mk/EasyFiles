@@ -253,7 +253,79 @@ impl Render for HealthView {
         } else if self.running {
             div().p_4().text_sm().text_color(p.text_secondary).child(t!("Yükleniyor…")).into_any_element()
         } else if filtered.is_empty() {
-            div().p_4().text_sm().text_color(p.text_secondary).child(t!("Henüz sonuç yok")).into_any_element()
+            let ex_card = |id: &'static str, icon_name: L, title: &'static str, desc: &'static str, p1: &'static str, p2: &'static str| {
+                let p1 = p1.to_string();
+                let p2 = p2.to_string();
+                h_flex()
+                    .id(id)
+                    .p_3()
+                    .gap_3()
+                    .items_center()
+                    .rounded(theme::RADIUS_SM)
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.text.opacity(0.02))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .on_click(cx.listener(move |v, _, window, cx| {
+                        let a = p1.clone();
+                        let b = p2.clone();
+                        v.root_input.update(cx, |s, cx| s.set_value(a, window, cx));
+                        v.manifest_input.update(cx, |s, cx| s.set_value(b, window, cx));
+                        v.error = None;
+                        cx.notify();
+                    }))
+                    .child(Icon::new(icon_name).size(icon::MD).text_color(p.accent))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title))
+                            .child(div().text_xs().text_color(p.text_secondary).child(desc)),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px_2()
+                            .py_0p5()
+                            .rounded(theme::RADIUS_SM)
+                            .border_1()
+                            .border_color(p.border)
+                            .text_xs()
+                            .text_color(p.text_secondary)
+                            .child(t!("Örnek yolları doldur")),
+                    )
+            };
+            v_flex()
+                .p_4()
+                .gap_2p5()
+                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(p.text_tertiary).child(t!("Tıklayıp hemen deneyin:")))
+                .child(ex_card(
+                    "hl-ex-sha",
+                    L::ShieldCheck,
+                    t!("Dosya bütünlüğü denetimi"),
+                    t!("SHA-256 özet listesiyle dosyaların bozulmadığını doğrular."),
+                    r"C:\Backups\Photos",
+                    r"C:\Backups\Photos\SHA256SUMS",
+                ))
+                .child(ex_card(
+                    "hl-ex-zip",
+                    L::FileArchive,
+                    t!("Arşiv bütünlüğü (ZIP / 7z)"),
+                    t!("Klasör kutusuna bir arşiv yolu yazıp Arşivi denetle düğmesine basın."),
+                    r"D:\Downloads\archive.zip",
+                    "",
+                ))
+                .child(ex_card(
+                    "hl-ex-lnk",
+                    L::Link,
+                    t!("Kısayol hedefi (.lnk)"),
+                    t!("Klasör kutusuna bir .lnk yolu yazıp Kısayolu denetle düğmesine basın."),
+                    r"C:\Users\Public\Desktop\App.lnk",
+                    "",
+                ))
+                .into_any_element()
         } else {
             let rows: Vec<AnyElement> = filtered
                 .into_iter()
@@ -384,7 +456,8 @@ impl Render for HealthView {
                                 .on_click(cx.listener(|v, _, _, cx| v.start_scan(cx)))
                                 .child(t!("Doğrula")),
                         )
-                    }),
+                    })
+                    .child(theme::close_window_button("health-close", &p)),
             )
             .child(
                 v_flex()

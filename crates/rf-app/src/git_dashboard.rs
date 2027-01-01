@@ -315,7 +315,8 @@ impl Render for GitDashboard {
                             .cursor_pointer()
                             .on_click(cx.listener(|v, _, _, cx| v.refresh(cx)))
                             .child(t!("Yenile")),
-                    ),
+                    )
+                    .child(theme::close_window_button("git-dash-close", &p)),
             )
             .children(self.error.clone().map(|e| div().px_4().py_2().text_xs().text_color(p.danger).child(e)))
             .child(

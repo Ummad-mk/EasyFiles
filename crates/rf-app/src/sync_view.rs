@@ -307,7 +307,34 @@ impl Render for SyncView {
         } else if self.scanning {
             div().p_4().text_sm().text_color(p.text_secondary).child(t!("Yükleniyor…")).into_any_element()
         } else if self.rows.is_empty() {
-            div().p_4().text_sm().text_color(p.text_secondary).child(t!("Önizlenecek fark yok")).into_any_element()
+            v_flex()
+                .p_4()
+                .gap_2p5()
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(p.text).child(t!("Önizlenecek fark yok")))
+                .child(div().text_xs().text_color(p.text_secondary).child(t!("Önizleme hiçbir dosyayı değiştirmez; Tek yön çalıştır yalnızca soldan sağa kopyalar.")))
+                .child(
+                    h_flex()
+                        .id("sync-ex-fill")
+                        .p_3()
+                        .gap_3()
+                        .items_center()
+                        .rounded(theme::RADIUS_SM)
+                        .border_1()
+                        .border_color(p.border)
+                        .bg(p.text.opacity(0.02))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(p.hover))
+                        .on_click(cx.listener(|v, _, window, cx| {
+                            v.left_input.update(cx, |s, cx| s.set_value(r"C:\Work\Docs", window, cx));
+                            v.right_input.update(cx, |s, cx| s.set_value(r"D:\Backup\Docs", window, cx));
+                            v.error = None;
+                            cx.notify();
+                        }))
+                        .child(Icon::new(L::RefreshCw).size(icon::MD).text_color(p.accent))
+                        .child(div().flex_1().min_w_0().text_xs().text_color(p.text_secondary).child(t!("Örnek: C:\\Work\\Docs ile D:\\Backup\\Docs klasörlerini karşılaştırıp yalnızca eksik veya değişen dosyaları görün.")))
+                        .child(div().flex_shrink_0().text_xs().text_color(p.accent).child(t!("Örnek yolları doldur"))),
+                )
+                .into_any_element()
         } else {
             let items: Vec<AnyElement> = self
                 .rows
@@ -405,7 +432,8 @@ impl Render for SyncView {
                             .cursor_pointer()
                             .on_click(cx.listener(|v, _, _, cx| v.preview(cx)))
                             .child(t!("Önizle")),
-                    ),
+                    )
+                    .child(theme::close_window_button("sync-close", &p)),
             )
             .children(self.summary.clone().map(|s| div().px_4().py_2().text_xs().text_color(p.text_secondary).border_b_1().border_color(p.divider).child(s)))
             .child(

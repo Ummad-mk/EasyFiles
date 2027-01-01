@@ -46,11 +46,11 @@ pub const LAUNCH_ARG: &str = "--quick-search";
 const WIDTH: f32 = 880.;
 const SIDE_PREVIEW_W: f32 = 340.;
 const ROW_H: f32 = 46.;
-const PREVIEW_ROW_H: f32 = 58.;
+const PREVIEW_ROW_H: f32 = 66.;
 const TAB_STRIP_H: f32 = 36.;
 const FOOTER_H: f32 = 36.;
 const PREVIEW_MIN_H: f32 = 240.;
-const PREVIEW_LIST_MAX: f32 = 464.;
+const PREVIEW_LIST_MAX: f32 = 472.;
 /// How tall the list grows at most before it scrolls, in rows: what the default numbers of results need (4 apps, 7 files,
 /// 3 bookmarks and the web row: 15 rows), so only a raised number of files scrolls. The section titles have their own room
 /// ([`TITLE_H`]): counting them as result rows would hide entries when the number of files is raised (issue 2287).
@@ -3591,12 +3591,28 @@ impl Render for QuickSearch {
                     // the results are taller than the list (a letter or two typed), and the rows touch (issue 4416)
                     .flex_shrink_0()
                     .px_3()
+                    .when(!bar, |d| d.py(px(6.)))
                     .gap_3()
                     .items_center()
                     .rounded(if bar { px(bar_look::ROW_RADIUS) } else { px(10.) })
                     .border_1()
                     .border_color(if sel { p.accent.opacity(if bar { 0.50 } else { 0.48 }) } else { transparent_black() })
-                    .when(sel, |d| d.bg(p.accent.opacity(if bar { 0.14 } else { 0.12 })).child(theme::selection_pill(&p)))
+                    .when(sel, |d| {
+                        d.bg(p.accent.opacity(if bar { 0.14 } else { 0.12 })).child(
+                            if bar {
+                                theme::selection_pill(&p)
+                            } else {
+                                div()
+                                    .absolute()
+                                    .left(px(3.))
+                                    .top(px(12.))
+                                    .bottom(px(12.))
+                                    .w(px(3.))
+                                    .rounded_full()
+                                    .bg(p.accent)
+                            },
+                        )
+                    })
                     .on_hover(cx.listener(move |this, on: &bool, _, _| {
                         if *on {
                             this.hovered_target = Some(hover_target.clone());
@@ -3616,7 +3632,15 @@ impl Render for QuickSearch {
                             }
                         }))
                     })
-                    .when(!sel, |d| d.hover(|s| s.bg(p.hover)))
+                    .when(!sel, |d| {
+                        d.hover(|s| {
+                            if bar {
+                                s.bg(p.hover)
+                            } else {
+                                s.bg(p.hover).border_color(p.border.opacity(0.65))
+                            }
+                        })
+                    })
                     .child(icon)
                     .child(
                         v_flex()
@@ -3652,22 +3676,7 @@ impl Render for QuickSearch {
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(p.text_secondary)
                                                 .child(kind_tag),
-                                        )
-                                        .when(recent && sel, |d| {
-                                            d.child(
-                                                div()
-                                                    .px(px(6.))
-                                                    .py(px(0.5))
-                                                    .rounded(px(4.))
-                                                    .bg(p.accent.opacity(0.12))
-                                                    .border_1()
-                                                    .border_color(p.accent.opacity(0.24))
-                                                    .text_size(px(9.5))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(p.accent)
-                                                    .child(t!("Son kullanılanlar")),
-                                            )
-                                        }),
+                                        ),
                                 )
                             }),
                     )
@@ -3688,7 +3697,7 @@ impl Render for QuickSearch {
                         )
                     })
                     .when(!bar && sel, |d| {
-                        d.child(div().flex_shrink_0().child(Icon::new(L::Check).size(px(14.)).text_color(p.text_secondary)))
+                        d.child(div().flex_shrink_0().pr(px(2.)).child(Icon::new(L::Check).size(px(14.)).text_color(p.accent)))
                     })
                     // a recent item can be taken off the list: its × under the pointer, Shift+Delete on the selected row (issue 1230)
                     .when(recent, |d| {
@@ -3771,6 +3780,7 @@ impl Render for QuickSearch {
         let on_answer = matches!(selected_item, Some(Item { target: Target::Calc { .. }, .. }));
         // (a command has no folder to be shown in and nothing to preview)
         let on_command = matches!(selected_item, Some(Item { target: Target::Command { .. }, .. }));
+        let _ = (on_answer, on_command);
         let margin = if bar { bar_look::MARGIN } else { 0. };
         let width = if bar { bar_look::WIDTH + 2. * margin } else { WIDTH };
         let vh = window.viewport_size().height;
@@ -4139,16 +4149,10 @@ impl Render for QuickSearch {
                                     .bg(p.text.opacity(0.02))
                                     .text_xs()
                                     .text_color(p.text_tertiary)
-                                    .when(on_command, |d| d.child(bar_look::hint_pair(t!("Enter: çalıştır").into(), &p)))
-                                    .when(!on_answer && !on_command, |d| {
-                                        d.child(bar_look::hint_pair(t!("Enter: aç").into(), &p))
-                                            .child(bar_look::hint_pair(t!("Ctrl+Enter: klasörde göster").into(), &p))
-                                            .child(bar_look::hint_pair(preview_hint.clone(), &p))
-                                    })
-                                    .when(on_answer, |d| d.child(bar_look::hint_pair(format!("Enter: {}", t!("Panoya kopyala")).into(), &p)))
+                                    .child(bar_look::hint_pair("\u{2191}\u{2193}".into(), &p))
                                     .when(show_find, |d| d.child(bar_look::hint_pair(format!("Ctrl+F: {}", t!("Her yerde ara")).into(), &p)))
                                     .child(div().flex_1())
-                                    .when(aton_active, |d| d.child(bar_look::aton_badge(&p, show_find)))
+                                    .when(aton_active, |d| d.child(bar_look::aton_badge(&p, false)))
                                     .child(bar_look::hint_pair(t!("Esc: kapat").into(), &p)),
                             )
                         }),

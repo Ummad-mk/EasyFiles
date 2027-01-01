@@ -859,6 +859,160 @@ pub fn quick_setup(p: &Palette, width: f32, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// Home showcase card advertising the optional tools and ATON Search, each with a direct Open/Set up/Enable action.
+pub fn new_tools(p: &Palette, width: f32, cx: &App) -> AnyElement {
+    let s = cx.global::<Settings>();
+    let cols = if width >= (if crate::i18n::active().is_rtl() { 1200. } else { 900. }) { 2 } else { 1 };
+    let tool_row = |id: &'static str, icon: L, title: &'static str, line: &'static str, on: bool, action: AnyElement| {
+        let _ = id;
+        h_flex()
+            .gap_3()
+            .py_1p5()
+            .items_center()
+            .min_w_0()
+            .child(Icon::new(icon).size(icon::MD).text_color(if on { p.accent } else { p.text_secondary }))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_sm().text_color(p.text).child(title))
+                    .child(div().text_xs().text_color(p.text_tertiary).child(line)),
+            )
+            .child(action)
+    };
+    let (tl, cl, wp, eh, sy, fl, ae) = (
+        s.timeline_enabled,
+        s.collections_enabled,
+        s.workspaces_enabled,
+        s.health_enabled,
+        s.sync_enabled,
+        s.flow_preview_enabled,
+        s.content_index_enabled && s.aton_experimental_enabled,
+    );
+    let btn = |id: &'static str, label: &'static str, run: fn(&mut Window, &mut App)| {
+        crate::settings_view::button(id, p, label, run)
+    };
+    let grid = div()
+        .grid()
+        .grid_cols(cols)
+        .gap_x_4()
+        .gap_y_1()
+        .child(tool_row(
+            "nt-aton",
+            L::Search,
+            t!("ATON Search"),
+            t!("Alt+Space ile açılır; dosyaları taşımadan ad ve içerik arar."),
+            ae,
+            h_flex()
+                .gap_1p5()
+                .flex_shrink_0()
+                .child(btn("nt-aton-open", t!("Aç"), |_, cx| crate::quick_search::toggle(cx)))
+                .child(btn("nt-aton-cfg", t!("Ayarlar"), |_, cx| crate::settings_view::open_page(crate::settings_view::Page::Search, cx)))
+                .into_any_element(),
+        ))
+        .child(tool_row(
+            "nt-flow",
+            L::WandSparkles,
+            t!("Akış önizleme modu"),
+            t!("İndirilenler PDF ve görsellerini tarih/tür klasörlerine otomatik ayırın."),
+            fl,
+            h_flex()
+                .gap_1p5()
+                .flex_shrink_0()
+                .child(btn("nt-flow-rules", t!("Kurallar"), |_, cx| crate::settings_view::open_page(crate::settings_view::Page::Organizer, cx)))
+                .when(fl, |d| d.child(btn("nt-flow-test", t!("Test et"), |_, cx| crate::organizer::flow_tester::open(cx))))
+                .into_any_element(),
+        ))
+        .child(tool_row(
+            "nt-col",
+            L::Bookmark,
+            t!("Koleksiyonlar"),
+            t!("Sanal klasörler: dosyaları kopyalamadan sorguyla gruplayın."),
+            cl,
+            if cl {
+                btn("nt-col-open", t!("Aç"), |_, cx| crate::collections_view::open(cx))
+            } else {
+                btn("nt-col-on", t!("Etkinleştir"), |w, cx| {
+                    settings::update(cx, |s| s.collections_enabled = true);
+                    w.refresh();
+                })
+            },
+        ))
+        .child(tool_row(
+            "nt-ws",
+            L::LayoutGrid,
+            t!("Çalışma alanları"),
+            t!("Üniversite, Geliştirme veya Fotoğrafçılık düzenlerini tek tıkla kaydedin."),
+            wp,
+            if wp {
+                btn("nt-ws-open", t!("Aç"), |_, cx| crate::workspaces_view::open(cx))
+            } else {
+                btn("nt-ws-on", t!("Etkinleştir"), |w, cx| {
+                    settings::update(cx, |s| s.workspaces_enabled = true);
+                    w.refresh();
+                })
+            },
+        ))
+        .child(tool_row(
+            "nt-tl",
+            L::Clock,
+            t!("İşlem geçmişi kaydı"),
+            t!("Taşıma, kopyalama ve toplu adlandırmaları kurtarma günlüğünde görün."),
+            tl,
+            if tl {
+                btn("nt-tl-open", t!("Aç"), |_, cx| crate::timeline_view::open(cx))
+            } else {
+                btn("nt-tl-on", t!("Etkinleştir"), |w, cx| {
+                    settings::update(cx, |s| s.timeline_enabled = true);
+                    w.refresh();
+                })
+            },
+        ))
+        .child(tool_row(
+            "nt-health",
+            L::ShieldCheck,
+            t!("Dosya bütünlüğü denetimi"),
+            t!("SHA-256 listeleri, arşivler ve kısayolları değiştirmeden doğrulayın."),
+            eh,
+            if eh {
+                btn("nt-health-open", t!("Aç"), |_, cx| crate::health_view::open(cx))
+            } else {
+                btn("nt-health-on", t!("Etkinleştir"), |w, cx| {
+                    settings::update(cx, |s| s.health_enabled = true);
+                    w.refresh();
+                })
+            },
+        ))
+        .child(tool_row(
+            "nt-sync",
+            L::RefreshCw,
+            t!("Klasör eşitleme"),
+            t!("İki klasördeki farkları güvenle önizleyin ve tek yön eşitleyin."),
+            sy,
+            if sy {
+                btn("nt-sync-open", t!("Aç"), |_, cx| crate::sync_view::open(cx))
+            } else {
+                btn("nt-sync-on", t!("Etkinleştir"), |w, cx| {
+                    settings::update(cx, |s| s.sync_enabled = true);
+                    w.refresh();
+                })
+            },
+        ));
+    home_card(p)
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(Icon::new(L::Sparkles).size(icon::MD).text_color(p.accent))
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(t!("Yeni araçlar")))
+                .child(div().flex_1())
+                .child(btn("nt-all-settings", t!("Ayarlar"), |_, cx| crate::settings_view::open_page(crate::settings_view::Page::Advanced, cx))),
+        )
+        .child(div().text_xs().text_color(p.text_secondary).child(t!("İsteğe bağlı araçlar; hiçbiri siz açmadan arka planda çalışmaz.")))
+        .child(grid)
+        .into_any_element()
+}
+
 impl Tip {
     fn texts(self) -> (L, &'static str, &'static str) {
         match self {

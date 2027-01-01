@@ -188,7 +188,39 @@ impl Render for CollectionsView {
         let body: AnyElement = if self.loading {
             div().p_4().text_sm().text_color(p.text_secondary).child(t!("Yükleniyor…")).into_any_element()
         } else if self.file.collections.is_empty() {
-            div().p_4().text_sm().text_color(p.text_secondary).child(t!("Henüz koleksiyon yok")).into_any_element()
+            let ex = |id: &'static str, title: &'static str, query_hint: &'static str, which: usize| {
+                h_flex()
+                    .id(id)
+                    .p_3()
+                    .gap_3()
+                    .items_center()
+                    .rounded(theme::RADIUS_SM)
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.text.opacity(0.02))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .on_click(cx.listener(move |v, _, _, cx| v.add_template(which, cx)))
+                    .child(Icon::new(L::Bookmark).size(icon::MD).text_color(p.accent))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title))
+                            .child(div().text_xs().text_color(p.text_tertiary).child(query_hint)),
+                    )
+                    .child(div().text_xs().text_color(p.accent).child(t!("Ekle")))
+            };
+            v_flex()
+                .p_4()
+                .gap_2p5()
+                .child(div().text_xs().text_color(p.text_secondary).child(t!("Koleksiyonlar dosyaları kopyalamaz veya taşımaz; yalnızca sorguya uyan dosyalara sanal bir görünüm verir.")))
+                .child(div().pt_1().text_xs().font_weight(FontWeight::MEDIUM).text_color(p.text_tertiary).child(t!("Tıklayıp hemen deneyin:")))
+                .child(ex("col-ex-pdf", t!("Son PDF dosyaları"), "ext:pdf", 0))
+                .child(ex("col-ex-git", t!("Değişen Git dosyaları"), "ext:rs,md,toml", 1))
+                .child(ex("col-ex-dl", t!("Alınan indirmeler"), "ext:zip,exe,msi", 2))
+                .into_any_element()
         } else {
             let rows: Vec<AnyElement> = self
                 .file
@@ -278,7 +310,8 @@ impl Render for CollectionsView {
                                 .on_click(cx.listener(|v, _, _, cx| v.copy_export(cx)))
                                 .child(t!("Dışa aktar")),
                         )
-                    }),
+                    })
+                    .child(theme::close_window_button("col-close", &p)),
             )
             .when(!self.read_only, |d| {
                 let tpl = |id: &'static str, label: &'static str, which: usize| {

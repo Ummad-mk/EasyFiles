@@ -172,7 +172,39 @@ impl Render for WorkspacesView {
         let body: AnyElement = if self.loading {
             div().p_4().text_sm().text_color(p.text_secondary).child(t!("Yükleniyor…")).into_any_element()
         } else if self.file.workspaces.is_empty() {
-            div().p_4().text_sm().text_color(p.text_secondary).child(t!("Henüz çalışma alanı yok")).into_any_element()
+            let ex = |id: &'static str, title: &'static str, desc: &'static str, which: usize| {
+                h_flex()
+                    .id(id)
+                    .p_3()
+                    .gap_3()
+                    .items_center()
+                    .rounded(theme::RADIUS_SM)
+                    .border_1()
+                    .border_color(p.border)
+                    .bg(p.text.opacity(0.02))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(p.hover))
+                    .on_click(cx.listener(move |v, _, _, cx| v.add_template(which, cx)))
+                    .child(Icon::new(L::LayoutGrid).size(icon::MD).text_color(p.accent))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(p.text).child(title))
+                            .child(div().text_xs().text_color(p.text_secondary).child(desc)),
+                    )
+                    .child(div().text_xs().text_color(p.accent).child(t!("Ekle")))
+            };
+            v_flex()
+                .p_4()
+                .gap_2p5()
+                .child(div().text_xs().text_color(p.text_secondary).child(t!("Bir çalışma alanı; proje bağlantısını, bölme oranını ve düzen tercihlerini birlikte saklar.")))
+                .child(div().pt_1().text_xs().font_weight(FontWeight::MEDIUM).text_color(p.text_tertiary).child(t!("Tıklayıp hemen deneyin:")))
+                .child(ex("ws-ex-uni", t!("Üniversite"), t!("Örnek: Ders PDF'leri, projeler ve bölünmüş pencere düzeni"), 0))
+                .child(ex("ws-ex-dev", t!("Geliştirme"), t!("Örnek: Kaynak kod, belgeler ve terminal proje bağlantısı"), 1))
+                .child(ex("ws-ex-photo", t!("Fotoğrafçılık"), t!("Örnek: RAW ve JPEG klasörleri yan yana bölünmüş görünüm"), 2))
+                .into_any_element()
         } else {
             let rows: Vec<AnyElement> = self
                 .file
@@ -285,7 +317,8 @@ impl Render for WorkspacesView {
                                 .on_click(cx.listener(|v, _, _, cx| v.copy_export(cx)))
                                 .child(t!("Dışa aktar")),
                         )
-                    }),
+                    })
+                    .child(theme::close_window_button("ws-close", &p)),
             )
             .when(!self.read_only, |d| {
                 let tpl = |id: &'static str, label: &'static str, which: usize| {
