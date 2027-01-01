@@ -149,6 +149,19 @@ pub fn page(p: &Palette, cx: &mut App) -> Vec<AnyElement> {
         switch("org-auto", p, auto_on, move |_, cx| super::update(cx, |f| f.auto_enabled = !auto_on)),
     ));
     out.push(section(p, t!("Kurallar")));
+    if cx.global::<crate::settings::Settings>().flow_preview_enabled {
+        out.push(
+            shell(p)
+                .child(card_body(
+                    p,
+                    L::WandSparkles,
+                    t!("Dosya adı test et").into(),
+                    Some(t!("Klasör boş olsa bile bir dosya adının kurallarla nasıl eşleştiğini diskte değişiklik yapmadan görün.").into()),
+                    Some(button("org-flow-test", p, t!("Test et"), |_, cx| super::flow_tester::open(cx))),
+                ))
+                .into_any_element(),
+        );
+    }
     out.push(
         shell(p)
             .child(card_body(
