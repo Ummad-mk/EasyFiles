@@ -1222,43 +1222,40 @@ struct SearchOptions<'a> {
 }
 
 #[derive(Default)]
-struct FileFilters<'a> {
+struct FileFilters {
     words: String,
-    extension: Option<&'a str>,
+    extension: Option<String>,
     folders: bool,
+    query: rf_core::query::Query,
 }
 
-impl<'a> FileFilters<'a> {
-    fn parse(query: &'a str) -> Self {
-        let mut filters = Self::default();
-        let mut words = Vec::new();
-        for word in query.split_whitespace() {
-            if word.eq_ignore_ascii_case("kind:folder") {
-                filters.folders = true;
-            } else if let Some((prefix, ext)) = word.split_once(':')
-                && prefix.eq_ignore_ascii_case("ext")
-                && !ext.is_empty()
-                && ext.bytes().all(|c| c.is_ascii_alphanumeric())
-            {
-                filters.extension = Some(ext);
-            } else {
-                words.push(word);
-            }
-        }
-        if filters.active() {
-            filters.words = words.join(" ");
-        }
-        filters
+impl FileFilters {
+    fn parse(query: &str) -> Self {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        let parsed = rf_core::query::Query::parse(query, now_ms);
+        // Preserve legacy compatibility for `ext:` and `kind:folder`, plus strict HyperSearch 2.0 content queries.
+        let folders = parsed.folders_only;
+        let extension = parsed.extensions.last().cloned();
+        let active = folders || extension.is_some() || parsed.requires_content_evidence();
+        let words = if active { parsed.words_text() } else { String::new() };
+        Self { words, extension, folders, query: parsed }
     }
 
     fn active(&self) -> bool {
-        self.folders || self.extension.is_some()
+        self.folders || self.extension.is_some() || self.query.requires_content_evidence()
+    }
+
+    fn requires_content(&self) -> bool {
+        self.query.requires_content_evidence()
     }
 
     fn matches_name(&self, name: &str) -> bool {
-        self.extension.is_none_or(|wanted| {
-            Path::new(name).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case(wanted))
-        })
+        if self.extension.is_none() {
+            return true;
+        }
+        self.query.matches_name(name)
     }
 }
 
@@ -1267,6 +1264,9 @@ fn search_staged(
     mut publish: impl FnMut(Vec<Item>),
 ) -> Found {
     let SearchOptions { engine, with_bookmarks, index_on, show_recent, here, saved, sessions, searches } = options;
+    if crate::content_search::is_enabled() {
+        crate::content_search::cancel_pending_searches();
+    }
     if let Some(path) = crate::aliases::resolve(query)
         && let Some(item) = direct_file_path(&path)
     {
@@ -1361,6 +1361,52 @@ fn search_staged(
         local.splice(0..0, near_apps(query, files.near));
     }
     let items = commands::with(commands, overlay_results(merge(query, local, files.items)));
+    // Combined search: stream content hits asynchronously *after* filename results are already
+    // ready, preserving filename ranking and deduplicating by stable Target::key().
+    if !stop() && index_on && crate::content_search::is_enabled() && query.trim().chars().count() >= 2 {
+        publish(items.clone());
+        let status = rf_win::indexer::status();
+        let ready_roots: Vec<PathBuf> = status
+            .iter()
+            .filter(|(_, state, _, _)| *state == rf_win::indexer::State::Ready)
+            .map(|(root, _, _, _)| root.clone())
+            .collect();
+        if !ready_roots.is_empty() {
+            crate::content_search::ensure_roots_indexed(ready_roots.clone());
+            let parsed = FileFilters::parse(query);
+            let limit = FILE_RESULT_LIMIT.load(Ordering::Relaxed);
+            let hits = crate::content_search::search_content(&parsed.query, &ready_roots, limit, stop);
+            if !hits.is_empty() && !stop() {
+                let mut existing_keys: std::collections::HashSet<String> =
+                    items.iter().map(|i| i.target.key()).collect();
+                let mut combined = items;
+                for hit in hits {
+                    let target = Target::Path { path: hit.path.clone(), dir: false };
+                    if existing_keys.insert(target.key()) {
+                        let parent = hit.path.parent().map(|d| d.display().to_string()).unwrap_or_default();
+                        let detail = if hit.excerpt.trim().is_empty() {
+                            parent
+                        } else {
+                            format!("{} — {}", hit.excerpt.trim(), parent)
+                        };
+                        combined.push(Item {
+                            score: 0,
+                            title: file_name(&hit.path),
+                            detail,
+                            section: Section::Files,
+                            target,
+                        });
+                    }
+                }
+                return Found {
+                    items: combined,
+                    index_building: files.index_building,
+                    index_off: files.index_off,
+                    index_failed: files.index_failed,
+                };
+            }
+        }
+    }
     Found { items, index_building: files.index_building, index_off: files.index_off, index_failed: files.index_failed }
 }
 
@@ -1642,9 +1688,46 @@ fn search_files_until(query: &str, index_on: bool, stop: &(dyn Fn() -> bool + Sy
     if index_on && status.is_empty() {
         index_building = true;
     }
+    // Strict HyperSearch 3.0 path: content:/ocr:/text: queries never fall back to name-only hits.
+    if filters.requires_content() {
+        if !index_on || !crate::content_search::is_enabled() {
+            return FilesFound { items: Vec::new(), exact: false, near: None, index_building: false, index_off: true, index_failed };
+        }
+        let ready_roots: Vec<PathBuf> = status
+            .iter()
+            .filter(|(_, state, _, _)| *state == rf_win::indexer::State::Ready)
+            .map(|(root, _, _, _)| root.clone())
+            .collect();
+        crate::content_search::ensure_roots_indexed(ready_roots.clone());
+        let outcome = crate::content_search::search_content_outcome(&filters.query, &ready_roots, limit, stop);
+        let (hits, busy) = match outcome {
+            rf_core::textindex::SearchOutcome::Hits(h) => (h, false),
+            rf_core::textindex::SearchOutcome::Busy => (Vec::new(), true),
+            rf_core::textindex::SearchOutcome::Cancelled | rf_core::textindex::SearchOutcome::Unavailable => {
+                return FilesFound { items: Vec::new(), exact: false, near: None, index_building: false, index_off: false, index_failed };
+            }
+        };
+        let building = busy || index_building || crate::content_search::is_indexing();
+        let items: Vec<Item> = hits
+            .into_iter()
+            .map(|hit| {
+                let parent = hit.path.parent().map(|d| d.display().to_string()).unwrap_or_default();
+                let detail = if hit.excerpt.trim().is_empty() {
+                    parent
+                } else {
+                    format!("{} — {}", hit.excerpt.trim(), parent)
+                };
+                let title = file_name(&hit.path);
+                let target = Target::Path { path: hit.path, dir: false };
+                Item { score: hit.score_milli as i32 + lift(&target), title, detail, section: Section::Files, target }
+            })
+            .collect();
+        let exact = !items.is_empty();
+        return FilesFound { items, exact, near: None, index_building: building && !exact, index_off: false, index_failed };
+    }
     // a wildcard query ("*.psd") is the index's glob: its hits all match equally
     let glob = matches.contains(['*', '?']);
-    let wildcard = filters.extension.map(|ext| format!("*.{ext}"));
+    let wildcard = filters.extension.as_ref().map(|ext| format!("*.{ext}"));
     let pattern = if matches.is_empty() { wildcard.as_deref().unwrap_or("*") } else { index_query(matches) };
     let rank = |name: &str| {
         if !filters.matches_name(name) {
@@ -2899,7 +2982,7 @@ fn hypersearch_logo() -> Option<AnyElement> {
             .id("qs-brand")
             .flex_shrink_0()
             .opacity(0.85)
-            .tooltip(|_, cx| rf_ui::tooltip::label("easyfiles HyperSearch", cx))
+            .tooltip(|_, cx| rf_ui::tooltip::label("easyfiles ATON Search", cx))
             .child(gpui::img(img).size(px(20.)).object_fit(ObjectFit::Contain))
             .into_any_element(),
     )
@@ -4182,5 +4265,49 @@ mod installed_tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(!FLAG.load(std::sync::atomic::Ordering::Acquire), "flag resets even when the refresh panics");
+    }
+
+    // F0-01 baseline: pin ordinary, wildcard, extension, folder, accented, typo and pick-ranking queries.
+    #[test]
+    fn baseline_search_queries_and_pick_order_are_pinned() {
+        // Ordinary multi-word and accented Turkish matching.
+        assert!(file_score("Quarterly Report 2026.pdf", &fold("report 2026")).is_some());
+        assert!(file_score("Şarkı Listesi.mp3", &fold("sarki")).is_some());
+        assert!(file_score("İSTANBUL.txt", &fold("istanbul")).is_some());
+        // Wildcard and extension words pass through to the index untouched.
+        assert_eq!(index_query("*.pdf"), "*.pdf");
+        assert_eq!(index_query("report ext:pdf"), "report ext:pdf");
+        assert_eq!(index_query("alpha beta gamma"), "alpha");
+        // Filter parsing for extension and folder queries.
+        let both = FileFilters::parse("summary EXT:pdf kind:folder");
+        assert_eq!(both.words, "summary");
+        assert_eq!(both.extension.as_deref(), Some("pdf"));
+        assert!(both.folders);
+        assert!(both.matches_name("Summary.PDF"));
+        assert!(!both.matches_name("Summary.pdf.bak"));
+        // Drive-style colons and unknown prefixes stay literal words.
+        let drive = FileFilters::parse("C:\\Work\\file.txt");
+        assert!(!drive.active());
+        assert_eq!(drive.extension, None);
+        assert!(!drive.folders);
+        // Typo expansion stays disabled when off, and off for wildcards / ext: when on.
+        assert!(near_query("projrep", false).is_none());
+        assert!(near_query("projrep", true).is_some());
+        assert!(near_query("*.pdf", true).is_none());
+        assert!(near_query("ext:pdf rapor", true).is_none());
+        // With the index switched off, search_files reports index_off without treating it as building.
+        let off = search_files("report", false);
+        assert!(off.index_off);
+        assert!(!off.index_failed);
+        // Pick ranking lifts the chosen item to Section::Best while preserving the rest of the order.
+        let local = vec![app("Reader", 840), web("re")];
+        let files = vec![file("C:\\report.pdf", 700), file("C:\\readme.txt", 650)];
+        let plain = merge_with(&HashMap::new(), local.clone(), files.clone());
+        assert_eq!(plain.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["Reader", "C:\\report.pdf", "C:\\readme.txt", "re"]);
+        let mut picks = Picks::new();
+        note_pick(&mut picks, "re", "path:c:\\report.pdf", NOW);
+        let ranked = merge_with(&pick_weights(&picks, "re", NOW), local, files);
+        assert_eq!((ranked[0].title.as_str(), ranked[0].section), ("C:\\report.pdf", Section::Best));
+        assert_eq!(ranked.iter().skip(1).map(|i| i.title.as_str()).collect::<Vec<_>>(), ["Reader", "C:\\readme.txt", "re"]);
     }
 }
