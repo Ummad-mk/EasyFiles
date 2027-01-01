@@ -66,7 +66,7 @@ const PAGES: [(Page, L, &str); 17] = [
     (Page::Actions, L::Keyboard, "Eylemler"),
     (Page::Tags, L::Tag, "Etiketler"),
     (Page::Look, L::Eye, "DirectLook"),
-    (Page::Search, L::Search, "HyperSearch"),
+    (Page::Search, L::Search, "ATON Search"),
     (Page::Ferry, L::Send, "Ferry"),
     (Page::Addons, L::Package, "Eklenti mağazası"),
     (Page::Advanced, L::Wrench, "Gelişmiş"),
@@ -867,7 +867,7 @@ pub fn page_from_arg(name: &str) -> Page {
         "appearance" => Page::Appearance,
         "dock" => Page::Dock,
         "filetypes" => Page::FileTypes,
-        "hypersearch" => Page::Search,
+        "hypersearch" | "aton" | "aton search" => Page::Search,
         "advanced" => Page::Advanced,
         "addons" => Page::Addons,
         "about" => Page::About,
@@ -2825,7 +2825,7 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
             p,
             L::Search,
             // (a brand name alone said nothing of what the switch does: design 2.1 rule 3)
-            t!("HyperSearch: tek kısayolla her şeyi ara"),
+            t!("ATON Search: tek kısayolla her şeyi ara"),
             Some(if s.run_in_background {
                 t!("Her yerden uygulamalar, dosyalar, klasörler, yer imleri ve web.")
             } else {
@@ -2834,15 +2834,15 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
             sw("quick-search", p, s.quick_search, |s, v| s.quick_search = v),
         ),
         // (named: the page has two shortcut rows, and both read "Shortcut"; a reader took the second for a duplicate of the first)
-        card(p, L::Keyboard, t!("HyperSearch kısayolu"), Some(keys_desc), pill),
+        card(p, L::Keyboard, t!("ATON Search kısayolu"), Some(keys_desc), pill),
     ];
     // (the keyboard hook is Windows' only, and with HyperSearch off there is nothing to open)
     if cfg!(windows) && s.quick_search {
         cards.push(card(
             p,
             L::Command,
-            t!("Windows tuşu HyperSearch'ü açsın"),
-            Some(t!("Windows tuşuna tek başına basmak Başlat yerine HyperSearch'ü açar. Win+E gibi kısayollar aynı kalır. easyfiles çalışırken geçerlidir; tam ekran bir oyun ya da video öndeyken tuş Başlat'ı açar.")),
+            t!("Windows tuşu ATON Search'ü açsın"),
+            Some(t!("Windows tuşuna tek başına basmak Başlat yerine ATON Search'ü açar. Win+E gibi kısayollar aynı kalır. easyfiles çalışırken geçerlidir; tam ekran bir oyun ya da video öndeyken tuş Başlat'ı açar.")),
             sw("qs-win-key", p, s.quick_search_win_key, |s, v| s.quick_search_win_key = v),
         ));
     }
@@ -2898,7 +2898,7 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
             p,
             L::Clock,
             t!("Boşken son kullanılanları göster"),
-            Some(t!("Kapalıyken HyperSearch bir şey yazılana kadar boş açılır")),
+            Some(t!("Kapalıyken ATON Search bir şey yazılana kadar boş açılır")),
             sw("qs-recent", p, s.quick_search_recent, |s, v| s.quick_search_recent = v),
         ),
         expander(
@@ -2906,7 +2906,7 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
             p,
             L::SquareTerminal,
             t!("Açık klasör için komutlar"),
-            Some(t!("HyperSearch açıldığında önde olan klasör için: bir easyfiles ya da Explorer penceresindeki klasör veya masaüstü. “mkdir ad” orada yeni klasör açar, “?” hepsini listeler. Aynı harflerle başlayan bir öğe varsa önce o gelir.")),
+            Some(t!("ATON Search açıldığında önde olan klasör için: bir easyfiles ya da Explorer penceresindeki klasör veya masaüstü. “mkdir ad” orada yeni klasör açar, “?” hepsini listeler. Aynı harflerle başlayan bir öğe varsa önce o gelir.")),
             Some(sw("qs-commands-on", p, s.quick_search_commands, |s, v| s.quick_search_commands = v)),
             move || crate::quick_search::command_list().into_iter().map(|(word, follows, says)| sub(&pp, format!("{word} {follows}").trim(), Some(says), div().into_any_element())).collect(),
             cx,
@@ -2914,7 +2914,7 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
         card(
             p,
             L::Eye,
-            t!("HyperSearch'te önizleme kısayolu"),
+            t!("ATON Search'te önizleme kısayolu"),
             Some(t!("Shift+Enter'ın yanında, örneğin Shift+Boşluk: seçili dosyanın önizlemesini açar ve kapatır, önizleme oklarla seçilen dosyayı izler, Esc önce önizlemeyi kapatır. Kaydederken Delete kısayolu kaldırır.")),
             preview_pill,
         ),
@@ -2922,14 +2922,14 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
             p,
             L::Sparkles,
             t!("Çubuk görünümü"),
-            Some(t!("HyperSearch, ekranın üst kısmında açılan, yuvarlak köşeli dar bir çubuk olur")),
+            Some(t!("ATON Search, ekranın üst kısmında açılan, yuvarlak köşeli dar bir çubuk olur")),
             sw("qs-bar", p, s.quick_search_bar, |s, v| s.quick_search_bar = v),
         ),
         card(
             p,
             L::Maximize,
             t!("Tam ekran uygulamaların üzerinde aç"),
-            Some(t!("Açıkken HyperSearch, tam ekran video oynatıcılar veya tarayıcılar üzerindeyken de açılır")),
+            Some(t!("Açıkken ATON Search, tam ekran video oynatıcılar veya tarayıcılar üzerindeyken de açılır")),
             sw("qs-allow-fullscreen", p, s.quick_search_allow_fullscreen, |s, v| s.quick_search_allow_fullscreen = v),
         ),
     ]);
@@ -2937,7 +2937,7 @@ fn quick_search_cards(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement
     let excluded = s.quick_search_clipboard_excluded.join(", ");
     #[cfg(windows)]
     cards.push(card(
-        p, L::ClipboardPaste, t!("HyperSearch pano geçmişi"),
+        p, L::ClipboardPaste, t!("ATON Search pano geçmişi"),
         Some(t!("Kopyaları bellekte tutar. Aramak için clipboard yazın; geçmişi kapatınca silinir. Gizli olarak işaretlenen kopyalar kaydedilmez.")),
         h_flex().gap_2().items_center()
             .child(button("qs-clipboard-exclude", p, t!("Metni hariç tut…"), move |window, cx| {
@@ -3875,7 +3875,7 @@ fn general(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
         p,
         L::PanelBottom,
         t!("Dock'ta süs olmasın"),
-        Some(t!("Dock ve Başlat menüsü kar ve buz olmadan kalır; dosya yöneticisinin pencereleri ve HyperSearch süslerini korur.")),
+        Some(t!("Dock ve Başlat menüsü kar ve buz olmadan kalır; dosya yöneticisinin pencereleri ve ATON Search süslerini korur.")),
         sw("seasonal-decor-no-dock", p, s.seasonal_decor_no_dock, |s, v| s.seasonal_decor_no_dock = v),
     ));
     // snow falling over the desktop (seasonal.rs): its own switch, off by default, because it moves and asks for frames
@@ -10224,6 +10224,31 @@ fn advanced(p: &Palette, s: &Settings, cx: &mut App) -> Vec<AnyElement> {
     part_at(out.len(), Sub::Performance);
     out.push(section(p, t!("Küçük resim önbelleği")));
     out.extend(crate::thumb_cache::cards(p, s, cx));
+    // Opt-in extension tracks (F0-02): each defaults off so disabled features touch no disk or threads.
+    out.push(section(p, t!("İsteğe bağlı araçlar")));
+    let pp = *p;
+    let (tl, cl, wp, pk, eh, sy, fl, ci, ae) = (
+        s.timeline_enabled,
+        s.collections_enabled,
+        s.workspaces_enabled,
+        s.pack_preview_enabled,
+        s.health_enabled,
+        s.sync_enabled,
+        s.flow_preview_enabled,
+        s.content_index_enabled,
+        s.aton_experimental_enabled,
+    );
+    out.extend([
+        card(&pp, L::Clock, t!("İşlem geçmişi kaydı"), Some(t!("Tamamlanan dosya taşıma ve kopyalama işlemlerini kurtarma günlüğüne yazar.")), h_flex().gap_2().items_center().when(tl, |d| d.child(button("open-timeline", &pp, t!("Aç"), |_, cx| crate::timeline_view::open(cx)))).child(switch("ext-timeline", &pp, tl, move |_, cx| settings::update(cx, |s| s.timeline_enabled = !tl))).into_any_element()),
+        card(&pp, L::Bookmark, t!("Koleksiyonlar"), Some(t!("Dosyaları kopyalamadan sanal koleksiyonlarda toplar.")), h_flex().gap_2().items_center().when(cl, |d| d.child(button("open-collections", &pp, t!("Aç"), |_, cx| crate::collections_view::open(cx)))).child(switch("ext-collections", &pp, cl, move |_, cx| settings::update(cx, |s| s.collections_enabled = !cl))).into_any_element()),
+        card(&pp, L::LayoutGrid, t!("Çalışma alanları"), Some(t!("Projeleri, sekmeleri ve bölme düzenlerini birlikte kaydeder.")), h_flex().gap_2().items_center().when(wp, |d| d.child(button("open-workspaces", &pp, t!("Aç"), |_, cx| crate::workspaces_view::open(cx)))).child(switch("ext-workspaces", &pp, wp, move |_, cx| settings::update(cx, |s| s.workspaces_enabled = !wp))).into_any_element()),
+        card(&pp, L::FileArchive, t!("Arşiv önizleme"), Some(t!("Arşiv oluşturmadan önce eklenecek ve dışlanacak dosyaları listeler.")), switch("ext-pack-preview", &pp, pk, move |_, cx| settings::update(cx, |s| s.pack_preview_enabled = !pk))),
+        card(&pp, L::ShieldCheck, t!("Dosya bütünlüğü denetimi"), Some(t!("SHA-256 özet listelerini dosyaları değiştirmeden doğrular.")), h_flex().gap_2().items_center().when(eh, |d| d.child(button("open-health", &pp, t!("Aç"), |_, cx| crate::health_view::open(cx)))).child(switch("ext-health", &pp, eh, move |_, cx| settings::update(cx, |s| s.health_enabled = !eh))).into_any_element()),
+        card(&pp, L::RefreshCw, t!("Klasör eşitleme"), Some(t!("İki klasörü doğrulanan ortak temele göre karşılaştırır.")), h_flex().gap_2().items_center().when(sy, |d| d.child(button("open-sync", &pp, t!("Aç"), |_, cx| crate::sync_view::open(cx)))).child(switch("ext-sync", &pp, sy, move |_, cx| settings::update(cx, |s| s.sync_enabled = !sy))).into_any_element()),
+        card(&pp, L::WandSparkles, t!("Akış önizleme modu"), Some(t!("Düzenleyici kurallarını dosya taşımadan test etmeyi açar.")), switch("ext-flow-preview", &pp, fl, move |_, cx| settings::update(cx, |s| s.flow_preview_enabled = !fl))),
+        card(&pp, L::FileText, t!("Dosya içi metin dizini"), Some(t!("Desteklenen metin ve kod dosyalarını arka planda Tantivy ile dizinler. Dosya adı aramasını etkilemez.")), switch("ext-content-index", &pp, ci, move |_, cx| settings::update(cx, |s| s.content_index_enabled = !ci))),
+        card(&pp, L::FileText, t!("ATON arama motoru (deneysel)"), Some(t!("Ayrı bir content_aton klasörü kullanarak deneysel saf Rust ATON motorunu açar. Mevcut Tantivy dizinine dokunmaz.")), switch("ext-aton-experimental", &pp, ae, move |_, cx| settings::update(cx, |s| s.aton_experimental_enabled = !ae))),
+    ]);
     out
 }
 

@@ -57,7 +57,7 @@ pub(crate) const FEATURES: [(&str, &str, L); 8] = [
     ("dock_enabled", "Dock", L::PanelBottom),
     ("shell_desktop_cover", "Masaüstü", L::Monitor),
     ("directlook_enabled", "DirectLook", L::Eye),
-    ("quick_search", "HyperSearch", L::Search),
+    ("quick_search", "ATON Search", L::Search),
     ("dock_hyperisland", "HyperIsland", L::Sparkles),
     ("cursor_blur", "HyperMouse", L::MousePointer),
     ("ferry_enabled", "Ferry", L::Send),

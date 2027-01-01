@@ -39,7 +39,7 @@ pub fn related(sub: Sub) -> &'static [(Sub, &'static str)] {
         Sub::Performance => &[(Sub::AppearanceGlass, "Dock performans kipi")],
         // (HyperTask's key is on its add-on's page, M23: the link shows only while HyperTask is installed, `related_rows`)
         Sub::ShortcutsGlobal => &[
-            (Sub::HyperSearch, "HyperSearch kısayolu"),
+            (Sub::HyperSearch, "ATON Search kısayolu"),
             (Sub::AddonHyperTask, "Ctrl+Shift+Esc HyperTask'i açsın"),
             (Sub::LookContent, "Metinde satır numaraları"),
             (Sub::LookContent, "Metinde sözcük kaydırma"),

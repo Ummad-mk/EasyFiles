@@ -183,7 +183,7 @@ pub static SUBS: [SubInfo; 53] = [
     // the pointer's motion blur and shake to find (cursor_blur): named in the family of HyperGlass, HyperTask, HyperSearch, on its
     // own page, as the user and the main session agreed on 2026-12-13
     s(Sub::HyperMouse, Cat::Input, L::MousePointer, "HyperMouse", "İmleç hareket bulanıklığı, sallayınca büyüyen imleç", true),
-    s(Sub::HyperSearch, Cat::Search, L::Search, "HyperSearch", "Her yerden arama: kısayolu, web araması, yer imleri", true),
+    s(Sub::HyperSearch, Cat::Search, L::Search, "ATON Search", "Her yerden arama: kısayolu, web araması, yer imleri", true),
     s(Sub::FileSearch, Cat::Search, L::FileSearch, "Klasörlerde arama", "Windows Arama dizini, easyfiles'ın ad dizini, dizine alınan diskler ve klasörler", true),
     s(Sub::FilesPreview, Cat::Look, L::PanelRight, "Önizleme paneli", "Yeri ve gösterdiği bilgiler", true),
     s(Sub::LookWindow, Cat::Look, L::Eye, "Boşlukla önizleme (DirectLook)", "DirectLook'u açma, penceresi ve davranışı", true),
@@ -325,7 +325,7 @@ fn place_of_name(name: &str) -> Place {
         "general" => Place::sub(drawn_on(New::Overview)),
         "appearance" => Place::cat(Cat::Appearance),
         "filetypes" => Place::sub(Sub::FileTypes),
-        "hypersearch" => Place::sub(Sub::HyperSearch),
+        "hypersearch" | "aton" | "aton search" => Place::sub(Sub::HyperSearch),
         "advanced" => Place::cat(Cat::Advanced),
         "addons" => Place::sub(Sub::Addons),
         "about" => Place::sub(Sub::About),

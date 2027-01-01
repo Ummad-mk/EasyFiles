@@ -181,7 +181,16 @@ mod taskbar_preview;
 #[cfg(windows)]
 mod update_splash;
 mod shelf_view;
+mod collections_view;
+mod content_search;
+mod git_dashboard;
+mod health_view;
 mod status_center;
+mod sync_view;
+mod timeline_view;
+#[cfg(feature = "vault-age")]
+mod vault_view;
+mod workspaces_view;
 mod stopped_drives;
 mod usb_hotkey;
 #[cfg(windows)]

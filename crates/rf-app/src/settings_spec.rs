@@ -875,6 +875,16 @@ pub(crate) const PLACEMENT: &[Place] = {
     p("thumb_cache_mb", Some(Performance), Top),
     p("thumb_disk_cache", Some(Performance), Top),
     p("thumb_disk_mb", Some(Performance), Child),
+    // Opt-in extension tracks (F0-02): all off by default.
+    p("timeline_enabled", Some(Performance), Top),
+    p("collections_enabled", Some(Performance), Top),
+    p("workspaces_enabled", Some(Performance), Top),
+    p("pack_preview_enabled", Some(Performance), Top),
+    p("health_enabled", Some(Performance), Top),
+    p("sync_enabled", Some(Performance), Top),
+    p("flow_preview_enabled", Some(Performance), Top),
+    p("content_index_enabled", Some(Performance), Top),
+    p("aton_experimental_enabled", Some(Performance), Child),
     // 1.11 Tools
     p("terminal_path", Some(Tools), Top),
     p("terminal_profile", Some(Tools), Child),
@@ -1541,13 +1551,13 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("cursor_blur_hide", "Hızlıyken gerçek imleci gizle", Shown::Switch),
     ("cursor_shake", "Sallayınca imleci büyüt", Shown::Switch),
     ("cursor_shake_size", "Büyüyen imlecin boyutu", Shown::Name),
-    ("quick_search", "HyperSearch: tek kısayolla her şeyi ara", Shown::Switch),
+    ("quick_search", "ATON Search: tek kısayolla her şeyi ara", Shown::Switch),
     ("quick_search_bar", "Çubuk görünümü", Shown::Switch),
     ("quick_search_allow_fullscreen", "Tam ekran uygulamaların üzerinde aç", Shown::Switch),
     ("quick_search_bookmarks", "Chrome ve Edge yer imlerini de ara", Shown::Switch),
     ("quick_search_file_limit", "Gösterilen dosya ve klasör sayısı", Shown::Name),
     ("quick_search_recent", "Boşken son kullanılanları göster", Shown::Switch),
-    ("quick_search_clipboard", "HyperSearch pano geçmişi", Shown::Switch),
+    ("quick_search_clipboard", "ATON Search pano geçmişi", Shown::Switch),
     ("quick_search_commands", "Açık klasör için komutlar", Shown::Switch),
     ("web_search", "Web araması", Shown::Name),
     ("index_hard_drives", "Sabit diskleri de dizinle", Shown::Switch),
@@ -1620,7 +1630,7 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("bookmarks_in_new_tab", "Yer imlerini yeni sekmede aç", Shown::Switch),
     ("sidebar_in_new_tab", "Kenar çubuğundakileri yeni sekmede aç", Shown::Switch),
     ("search_as_you_type", "Yazarken alt klasörlerde de ara", Shown::Switch),
-    ("quick_search_win_key", "Windows tuşu HyperSearch'ü açsın", Shown::Switch),
+    ("quick_search_win_key", "Windows tuşu ATON Search'ü açsın", Shown::Switch),
     // (issue 6082: the rows that were drawn with no name here, so the Changed list only counted them. The fields of one row share its
     // title, and the list shows them as that one row)
     ("dialog_windows_off", "Windows'un Aç / Kaydet penceresini alan programlar", Shown::Name),
@@ -1653,8 +1663,8 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("open_rules", "Dosya türlerine göre programlar", Shown::Name),
     ("space_quicklook", "Boşluk şunu açsın", Shown::Name),
     ("space_seer", "Boşluk şunu açsın", Shown::Name),
-    ("quick_search_keys", "HyperSearch kısayolu", Shown::Name),
-    ("quick_search_preview_keys", "HyperSearch'te önizleme kısayolu", Shown::Name),
+    ("quick_search_keys", "ATON Search kısayolu", Shown::Name),
+    ("quick_search_preview_keys", "ATON Search'te önizleme kısayolu", Shown::Name),
     ("quick_search_bar_moved", "Çubuğun yeri", Shown::Name),
     ("index_drives", "Dizine alınacak sürücüler", Shown::Name),
     ("index_clouds", "Dizine alınacak sürücüler", Shown::Name),
@@ -1671,6 +1681,15 @@ pub(crate) const LABELS: &[(&str, &str, Shown)] = &[
     ("thumb_cache_mb", "Küçük resim önbelleği", Shown::Name),
     ("thumb_disk_cache", "Küçük resimleri diske de kaydet", Shown::Switch),
     ("thumb_disk_mb", "Diskteki küçük resim sınırı", Shown::Name),
+    ("timeline_enabled", "İşlem geçmişi kaydı", Shown::Switch),
+    ("collections_enabled", "Koleksiyonlar", Shown::Switch),
+    ("workspaces_enabled", "Çalışma alanları", Shown::Switch),
+    ("pack_preview_enabled", "Arşiv önizleme", Shown::Switch),
+    ("health_enabled", "Dosya bütünlüğü denetimi", Shown::Switch),
+    ("sync_enabled", "Klasör eşitleme", Shown::Switch),
+    ("flow_preview_enabled", "Akış önizleme modu", Shown::Switch),
+    ("content_index_enabled", "Dosya içi metin dizini", Shown::Switch),
+    ("aton_experimental_enabled", "ATON arama motoru (deneysel)", Shown::Switch),
     ("terminal_path", "Terminal", Shown::Name),
     ("terminal_profile", "Terminal", Shown::Name),
     ("git_path", "Git", Shown::Name),
@@ -2452,7 +2471,7 @@ impl Knob {
     #[test]
     fn every_settings_text_has_a_turkish_source_and_its_english() {
         const SAME_IN_BOTH: &[&str] = &[
-            "Dock", "Alt+Tab", "HyperTask", "HyperSearch", "HyperIsland", "HyperMouse", "hyperdownload", "Ferry", "inalterm", "hypersnip", "hyperdrive",
+            "Dock", "Alt+Tab", "HyperTask", "ATON Search", "HyperIsland", "HyperMouse", "hyperdownload", "Ferry", "inalterm", "hypersnip", "hyperdrive",
             "Terminal", "Normal", "SATA SSD", "NVMe SSD",
         ];
         let en: HashMap<&str, &str> = crate::i18n_en::EN.iter().copied().collect();
