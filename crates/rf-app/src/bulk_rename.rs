@@ -400,8 +400,21 @@ impl BulkRename {
             .filter_map(|(o, r)| r.as_ref().ok().map(|n| (o.clone(), n.clone())))
             .collect();
         let dir = self.dir.clone();
+        let timeline_path = cx
+            .global::<crate::settings::Settings>()
+            .timeline_enabled
+            .then(|| crate::settings::local_data_dir().map(|d| d.join("timeline").join("timeline.jsonl")))
+            .flatten();
         self.applying = true;
-        let work = cx.background_spawn(async move { run_plan(&dir, &pairs) });
+        let work = cx.background_spawn(async move {
+            let result = run_plan(&dir, &pairs);
+            if !result.0.is_empty()
+                && let Some(jpath) = timeline_path.as_deref()
+            {
+                record_timeline_rename_batch(jpath, &result.0);
+            }
+            result
+        });
         self._task = Some(cx.spawn(async move |this, cx| {
             let (done, errors) = work.await;
             let _ = cx.update(|cx| {
@@ -431,6 +444,48 @@ pub(crate) fn run_plan(dir: &std::path::Path, pairs: &[(String, String)]) -> (Ve
         crate::undo::push(crate::undo::UndoOp::RenamedAll { dir: dir.to_path_buf(), pairs: done });
     }
     (paths, errors)
+}
+
+fn record_timeline_rename_batch(journal_path: &std::path::Path, pairs: &[(PathBuf, PathBuf)]) {
+    use rf_core::operation::{ErrorCategory, FileRef, Fingerprint, JobOrigin, StepResult};
+    use rf_core::timeline::{ItemRecord, OpKind, OperationHeader, TimelineStore, Transition};
+
+    let Ok(mut store) = TimelineStore::open(journal_path) else {
+        return;
+    };
+    let op_id = store.next_operation_id();
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    let _ = store.record_header(OperationHeader {
+        id: op_id,
+        parent_id: None,
+        origin: JobOrigin::User,
+        kind: OpKind::RenameBatch,
+        created_ms: now_ms,
+        updated_ms: now_ms,
+        total: pairs.len() as u32,
+        done: pairs.len() as u32,
+        failed: 0,
+        skipped: 0,
+        gap: false,
+    });
+    for (idx, (from, to)) in pairs.iter().enumerate() {
+        let after_ref = rf_win::fileinfo::file_ref("local", to);
+        let post_state = rf_win::fileinfo::fingerprint(to).unwrap_or_else(Fingerprint::unknown);
+        let _ = store.record_item(ItemRecord {
+            operation_id: op_id,
+            ordinal: idx as u32,
+            before: FileRef::local("local", from.clone(), after_ref.object_id),
+            expected_before: Fingerprint::unknown(),
+            expected_after: Some(FileRef::local("local", to.clone(), after_ref.object_id)),
+            actual_after: Some(after_ref),
+            post_state,
+            transition: Transition::Completed,
+            result: StepResult::Completed,
+            error: ErrorCategory::None,
+            inverse: Some("rename_back".into()),
+            backup_id: None,
+        });
+    }
 }
 
 /// The renames of a batch in `dir` as whole paths.

@@ -43,6 +43,7 @@ pub type ResultAction = (String, std::rc::Rc<dyn Fn(&mut App)>);
 
 pub struct OpState {
     id: u64,
+    generation: u64,
     title: String,
     total: u32,
     done: u32,
@@ -109,6 +110,7 @@ impl OpState {
     fn new(id: u64, title: String, cancel: Arc<AtomicBool>, paused: Arc<AtomicBool>, bytes: Arc<ByteProgress>) -> Self {
         Self {
             id,
+            generation: 1,
             title,
             total: 0,
             done: 0,
@@ -170,6 +172,8 @@ pub struct Ops {
     ticking: bool,
     /// The cards whose file-name list is open (clicked; issue 296).
     expanded: HashSet<u64>,
+    /// Generation-fenced job state and preserved terminal outcomes (`rf_core::operation`).
+    jobs: rf_core::operation::JobTracker,
 }
 
 /// What [`Ops::glance`] says.
@@ -236,7 +240,13 @@ impl Ops {
     }
 
     fn blank() -> Self {
-        Self { ops: Vec::new(), next: 1, open: false, unseen_failure: false, owner: None, in_window: false, under: None, auto_closed: None, busy_since: None, pulse: None, pulse_count: 0, all_done: None, done_epoch: 0, ticking: false, expanded: HashSet::new() }
+        Self { ops: Vec::new(), next: 1, open: false, unseen_failure: false, owner: None, in_window: false, under: None, auto_closed: None, busy_since: None, pulse: None, pulse_count: 0, all_done: None, done_epoch: 0, ticking: false, expanded: HashSet::new(), jobs: rf_core::operation::JobTracker::new() }
+    }
+
+    /// Returns the preserved terminal state of `id`, even after its UI card is cleared.
+    #[allow(dead_code)]
+    pub(crate) fn job_terminal_state(&self, id: u64) -> Option<rf_core::operation::JobState> {
+        self.jobs.terminal_state(id)
     }
 
     /// Open or close the file-name list of operation `id` (clicked on its card, issue 296).
@@ -290,6 +300,11 @@ impl Ops {
     }
 
     fn clear_finished(&mut self, cx: &mut Context<Self>) {
+        for o in &self.ops {
+            if o.phase != OpPhase::Running {
+                self.jobs.forget_view(o.id);
+            }
+        }
         self.ops.retain(|o| o.phase == OpPhase::Running);
         self.unseen_failure = false;
         cx.notify();
@@ -736,19 +751,23 @@ fn start_tracked(
         None => origin,
     };
     let (tx, mut rx) = mpsc::unbounded::<Ev>();
-    let (id, tick) = entity.update(cx, |ops, cx| {
+    let (id, generation, tick) = entity.update(cx, |ops, cx| {
         let id = ops.next;
         ops.next += 1;
         ops.drop_old(cx);
         let mut op = OpState::new(id, title, cancel.clone(), paused.clone(), bytes.clone());
+        let generation = op.generation;
         op.asking = asking.clone();
         op.paste_window = paste_window;
+        ops.jobs.register(id, rf_core::operation::JobOrigin::User, generation, rf_core::operation::ResourceClass::DiskIo, cancel.clone());
+        ops.jobs.apply_state(id, generation, rf_core::operation::JobState::Running);
         ops.ops.push(op);
+        crate::content_search::set_active_transfers(ops.running());
         let tick = ops.began();
         // ring pictures an earlier colour left behind are given back to the toolkit now and then (see `transfer_view::release_retired`)
         crate::transfer_view::release_retired(cx);
         cx.notify();
-        (id, tick)
+        (id, generation, tick)
     });
     if tick {
         keep_ticking(cx, &entity);
@@ -853,6 +872,10 @@ fn start_tracked(
             let mut helds = Vec::new();
             let mut full = Vec::new();
             let _ = entity.update(cx, |ops, cx| {
+                // Ignore stale events from older generations or after a terminal state.
+                if !ops.jobs.accepts_generation(id, generation) {
+                    return;
+                }
                 if let Some(op) = ops.ops.iter_mut().find(|o| o.id == id) {
                     for e in evs {
                         match e {
@@ -899,7 +922,17 @@ fn start_tracked(
                     }
                 }
                 if finished {
+                    if let Some(op) = ops.ops.iter().find(|o| o.id == id) {
+                        let state = match &op.phase {
+                            OpPhase::Done => rf_core::operation::JobState::Completed,
+                            OpPhase::Cancelled => rf_core::operation::JobState::Cancelled,
+                            OpPhase::Failed(_) => rf_core::operation::JobState::Failed,
+                            OpPhase::Running => rf_core::operation::JobState::Running,
+                        };
+                        ops.jobs.apply_state(id, op.generation, state);
+                    }
                     ops.ended_one();
+                    crate::content_search::set_active_transfers(ops.running());
                     crate::transfer_view::release_retired(cx);
                     if ops.ops.iter().any(|o| o.id == id && matches!(o.phase, OpPhase::Failed(_))) && !ops.open {
                         ops.unseen_failure = true;
@@ -979,10 +1012,16 @@ fn start_tracked(
         if !ended {
             // worker died without reporting (panic / spawn failure): don't spin forever
             let _ = entity.update(cx, |ops, cx| {
+                // Ignore stale events from older generations or after a terminal state.
+                if !ops.jobs.accepts_generation(id, generation) {
+                    return;
+                }
                 if let Some(op) = ops.ops.iter_mut().find(|o| o.id == id) {
                     op.phase = OpPhase::Failed(t!("İşlem beklenmedik şekilde sonlandı").into());
                     op.ended = Some(Instant::now());
                     op.question = None;
+                    let op_gen = op.generation;
+                    ops.jobs.apply_state(id, op_gen, rf_core::operation::JobState::Failed);
                 }
                 ops.ended_one();
                 ops.unseen_failure |= !ops.open;
@@ -1050,6 +1089,102 @@ pub(crate) fn root_notice(cx: &mut App) {
     start(cx, t!("Sürücü veya paylaşım silinemez ya da taşınamaz").to_string(), |_| {
         Err(anyhow::anyhow!(t!("Yalnızca içindekiler silinirdi. Açıp içinden seçin.")))
     });
+}
+
+fn record_timeline_intent(
+    journal_path: &Path,
+    kind: Transfer,
+    sources: &[std::path::PathBuf],
+    dest: &Path,
+) -> anyhow::Result<u64> {
+    use rf_core::operation::{ErrorCategory, FileRef, Fingerprint, JobOrigin, StepResult};
+    use rf_core::timeline::{ItemRecord, OpKind, OperationHeader, TimelineStore, Transition};
+
+    let mut store = TimelineStore::open(journal_path)?;
+    let op_id = store.next_operation_id();
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    store.record_header(OperationHeader {
+        id: op_id,
+        parent_id: None,
+        origin: JobOrigin::User,
+        kind: if kind == Transfer::Move { OpKind::Move } else { OpKind::Copy },
+        created_ms: now_ms,
+        updated_ms: now_ms,
+        total: sources.len() as u32,
+        done: 0,
+        failed: 0,
+        skipped: 0,
+        gap: false,
+    })?;
+    for (idx, src) in sources.iter().enumerate() {
+        let before = rf_win::fileinfo::file_ref("local", src);
+        let fp = rf_win::fileinfo::fingerprint(src).unwrap_or_else(Fingerprint::unknown);
+        let expected_dst = src.file_name().map(|name| FileRef::local("local", dest.join(name), before.object_id));
+        store.record_intent(ItemRecord {
+            operation_id: op_id,
+            ordinal: idx as u32,
+            before,
+            expected_before: fp,
+            expected_after: expected_dst,
+            actual_after: None,
+            post_state: Fingerprint::unknown(),
+            transition: Transition::Intent,
+            result: StepResult::Deferred,
+            error: ErrorCategory::None,
+            inverse: None,
+            backup_id: None,
+        })?;
+    }
+    Ok(op_id)
+}
+
+fn record_timeline_transfer(
+    journal_path: &Path,
+    op_id: Option<u64>,
+    kind: Transfer,
+    origin: rf_core::operation::JobOrigin,
+    op_kind: rf_core::timeline::OpKind,
+    pairs: &[(std::path::PathBuf, std::path::PathBuf)],
+) {
+    use rf_core::operation::{ErrorCategory, FileRef, Fingerprint, StepResult};
+    use rf_core::timeline::{ItemRecord, OperationHeader, TimelineStore, Transition};
+
+    let Ok(mut store) = TimelineStore::open(journal_path) else {
+        return;
+    };
+    let op_id = op_id.unwrap_or_else(|| store.next_operation_id());
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    let _ = store.record_header(OperationHeader {
+        id: op_id,
+        parent_id: None,
+        origin,
+        kind: op_kind,
+        created_ms: now_ms,
+        updated_ms: now_ms,
+        total: pairs.len() as u32,
+        done: pairs.len() as u32,
+        failed: 0,
+        skipped: 0,
+        gap: false,
+    });
+    for (idx, (from, to)) in pairs.iter().enumerate() {
+        let after_ref = rf_win::fileinfo::file_ref("local", to);
+        let post_state = rf_win::fileinfo::fingerprint(to).unwrap_or_else(Fingerprint::unknown);
+        let _ = store.record_item(ItemRecord {
+            operation_id: op_id,
+            ordinal: idx as u32,
+            before: FileRef::local("local", from.clone(), after_ref.object_id),
+            expected_before: Fingerprint::unknown(),
+            expected_after: Some(FileRef::local("local", to.clone(), after_ref.object_id)),
+            actual_after: Some(after_ref),
+            post_state,
+            transition: Transition::Completed,
+            result: StepResult::Completed,
+            error: ErrorCategory::None,
+            inverse: Some(if kind == Transfer::Move { "move_back" } else { "recycle_copy" }.into()),
+            backup_id: None,
+        });
+    }
 }
 
 /// Copy/move with progress in the Status Center.
@@ -1394,7 +1529,7 @@ fn transfer_now(
     };
     let title = format!("{verb}: {} → {}", named(&sources), short(&dest));
     let s = cx.global::<crate::settings::Settings>();
-    let (fast, verify, limit, queue_one) = (s.fast_file_ops, s.copy_verify.engine(), u64::from(s.copy_speed_limit) << 20, s.copy_queue_one);
+    let (fast, verify, limit, queue_one, timeline_on) = (s.fast_file_ops, s.copy_verify.engine(), u64::from(s.copy_speed_limit) << 20, s.copy_queue_one, s.timeline_enabled);
     rf_win::fastcopy::DROP_WSL_ZONE.store(s.wsl_drop_zone, std::sync::atomic::Ordering::Relaxed);
     rf_win::fastcopy::set_disk_overrides(s.copy_disk_kinds.iter().map(|(drive, kind)| (drive.clone(), *kind)).collect());
     let arrived = Arc::new(std::sync::Mutex::new(Vec::<std::path::PathBuf>::new()));
@@ -1467,6 +1602,16 @@ fn transfer_now(
         // our engine (conflicts asked in one list); Windows' engine when it is turned off
         // (a phone's folder or an FTP server on either side: only Windows' engine reaches them; so does the drag of a remote
         // client that waits for Windows' engine to tell it where its empty stand-in folder was dropped)
+        let timeline_path = timeline_on.then(|| crate::settings::local_data_dir().map(|d| d.join("timeline").join("timeline.jsonl"))).flatten();
+        // TL-03: persist Intent before a protected Move; abort if the intent write fails.
+        let timeline_op_id = if kind == Transfer::Move
+            && replay.is_none()
+            && let Some(jpath) = timeline_path.as_deref()
+        {
+            Some(record_timeline_intent(jpath, kind, &sources, &dest)?)
+        } else {
+            None
+        };
         let r = if fast && !is_shell_name(&dest) && !sources.iter().any(|s| is_shell_name(s)) && !copy_hook_stand_ins(&sources, &std::env::temp_dir()) {
             rf_win::fastcopy::transfer(kind, &sources, &dest, t.clone())
         } else {
@@ -1503,8 +1648,12 @@ fn transfer_now(
             job.ended(went, copied, crate::undo::End::of(&r, &t));
         } else {
             for op in crate::undo::of_transfer(kind, went, copied) {
-                if let crate::undo::UndoOp::Transferred { pairs, .. } = &op {
+                if let crate::undo::UndoOp::Transferred { kind: op_kind, pairs } = &op {
                     *marker.lock().unwrap() = pairs.first().map(|(_, made)| made.clone());
+                    if let Some(jpath) = timeline_path.as_deref() {
+                        let tl_kind = if *op_kind == Transfer::Move { rf_core::timeline::OpKind::Move } else { rf_core::timeline::OpKind::Copy };
+                        record_timeline_transfer(jpath, timeline_op_id, *op_kind, rf_core::operation::JobOrigin::User, tl_kind, pairs);
+                    }
                 }
                 crate::undo::push(op);
             }
@@ -1872,6 +2021,11 @@ pub fn resume_job(cx: &mut App, job: rf_win::fastcopy::Interrupted) {
     };
     let title = format!("{verb}: {} → {}", named(&job.sources), short(&job.dest));
     let limit = u64::from(cx.global::<crate::settings::Settings>().copy_speed_limit) << 20;
+    let timeline_path = cx
+        .global::<crate::settings::Settings>()
+        .timeline_enabled
+        .then(|| crate::settings::local_data_dir().map(|d| d.join("timeline").join("timeline.jsonl")))
+        .flatten();
     let (reread, noted) = reread_after();
     let away = Arc::new(AtomicBool::new(false));
     let row = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -1890,7 +2044,14 @@ pub fn resume_job(cx: &mut App, job: rf_win::fastcopy::Interrupted) {
     row.set(start_with_id(cx, title, move |t| {
         noted.note(job.kind, &job.sources, &job.dest);
         t.limit.store(limit, Ordering::Relaxed);
-        rf_win::fastcopy::resume(&job.journal, t).inspect_err(|e| away.store(e.is::<rf_win::fastcopy::SourceAway>(), Ordering::Relaxed))
+        let res = rf_win::fastcopy::resume(&job.journal, t.clone()).inspect_err(|e| away.store(e.is::<rf_win::fastcopy::SourceAway>(), Ordering::Relaxed));
+        if let Some(jpath) = timeline_path.as_deref() {
+            let pairs = t.results.lock().unwrap().clone();
+            if !pairs.is_empty() {
+                record_timeline_transfer(jpath, None, job.kind, rf_core::operation::JobOrigin::Resume, rf_core::timeline::OpKind::Resume, &pairs);
+            }
+        }
+        res
     }, Some(on_done)));
 }
 
@@ -2473,6 +2634,23 @@ pub fn compress_opts(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std::
     }, Some(Box::new(move |_, cx: &mut App| reread(cx))));
 }
 
+/// EasyPack (PK-04): writes a ZIP strictly from the reviewed manifest without
+/// re-enumerating directories, verifying staged member names before publishing.
+pub fn compress_zip_manifest(cx: &mut App, manifest: Vec<rf_archive::ManifestEntry>, dest: std::path::PathBuf, level: u32) {
+    let title = format!("{} {} → {}", t!("Sıkıştırılıyor:"), crate::i18n::items(manifest.len()), short(&dest));
+    let (reread, noted) = reread_after();
+    start_with(cx, title, move |t| {
+        noted.note_made(&dest.parent().map(|p| vec![p.to_path_buf()]).unwrap_or_default());
+        let cancel = t.cancel.clone();
+        let mut prog = archive_progress(&t);
+        match rf_archive::compress_zip_manifest(&manifest, &dest, level, &mut prog, &|| cancel.load(Ordering::Relaxed)) {
+            Ok(_) => Ok(true),
+            Err(e) if e.downcast_ref::<rf_archive::Cancelled>().is_some() => Ok(false),
+            Err(e) => Err(e),
+        }
+    }, Some(Box::new(move |_, cx: &mut App| reread(cx))));
+}
+
 /// RAR through WinRAR's Rar.exe (`level` 0…9).
 pub fn compress_rar(cx: &mut App, sources: Vec<std::path::PathBuf>, dest: std::path::PathBuf, level: u32, password: Option<String>) {
     let title = format!("{} {} → {}", t!("Sıkıştırılıyor:"), named(&sources), short(&dest));
@@ -2830,6 +3008,11 @@ fn delete_now(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, his
     let refused = format!("{} {}", t!("Geri dönüşüm kutusu bunu almıyor:"), named(&paths));
     let fast = cx.global::<crate::settings::Settings>().fast_file_ops;
     let fast_bin = cx.global::<crate::settings::Settings>().fast_recycle;
+    let timeline_path = cx
+        .global::<crate::settings::Settings>()
+        .timeline_enabled
+        .then(|| crate::settings::local_data_dir().map(|d| d.join("timeline").join("timeline.jsonl")))
+        .flatten();
     let mark = Arc::new(std::sync::Mutex::new(None::<std::path::PathBuf>));
     let marker = mark.clone();
     let listed = paths.clone();
@@ -2886,6 +3069,16 @@ fn delete_now(cx: &mut App, paths: Vec<std::path::PathBuf>, permanent: bool, his
         } else if let DeleteHistory::Undo(job) = history {
             job.deleted(crate::undo::End::of(&r, &t));
         } else if record && !permanent && !pairs.is_empty() {
+            if let Some(jpath) = timeline_path.as_deref() {
+                record_timeline_transfer(
+                    jpath,
+                    None,
+                    Transfer::Move,
+                    rf_core::operation::JobOrigin::User,
+                    rf_core::timeline::OpKind::Recycle,
+                    &pairs,
+                );
+            }
             *marker.lock().unwrap() = pairs.first().map(|(_, bin)| bin.clone());
             crate::undo::push(crate::undo::UndoOp::Recycled { pairs });
         }
@@ -3041,6 +3234,7 @@ pub fn render_flyout(ops: &Entity<Ops>, p: &Palette, top: Pixels, cx: &App) -> O
     }
     let top = o.under.map_or(top, |bottom| bottom + px(4.));
     let any_finished = o.ops.iter().any(|x| x.phase != OpPhase::Running);
+    let timeline_on = cx.global::<crate::settings::Settings>().timeline_enabled;
     let mut list = v_flex().gap_1();
     // newest first
     for op in o.ops.iter().rev() {
@@ -3100,6 +3294,23 @@ pub fn render_flyout(ops: &Entity<Ops>, p: &Palette, top: Pixels, cx: &App) -> O
                             .pb_2()
                             .items_center()
                             .child(div().flex_1().text_sm().font_weight(FontWeight::SEMIBOLD).child(t!("Durum Merkezi")))
+                            .when(timeline_on, |d| {
+                                d.child(
+                                    div()
+                                        .id("sc-history")
+                                        .mr_1p5()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(theme::RADIUS_SM)
+                                        .text_xs()
+                                        .border_1()
+                                        .border_color(p.border)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(p.hover))
+                                        .on_click(|_, _, cx| crate::timeline_view::open(cx))
+                                        .child(t!("Geçmiş")),
+                                )
+                            })
                             .child(
                                 div()
                                     .id("sc-clear")
@@ -4223,6 +4434,7 @@ impl Render for ScView {
 fn panel(ops: &Entity<Ops>, p: &Palette, cx: &App) -> Div {
     let o = ops.read(cx);
     let any_finished = o.ops.iter().any(|x| x.phase != OpPhase::Running);
+    let timeline_on = cx.global::<crate::settings::Settings>().timeline_enabled;
     let mut list = v_flex().gap_1();
     for op in o.ops.iter().rev() {
         list = list.child(render_op(ops, op, p, cx));
@@ -4246,6 +4458,23 @@ fn panel(ops: &Entity<Ops>, p: &Palette, cx: &App) -> Div {
                 .pb_2()
                 .items_center()
                 .child(div().flex_1().text_sm().font_weight(FontWeight::SEMIBOLD).child(t!("Durum Merkezi")))
+                .when(timeline_on, |d| {
+                    d.child(
+                        div()
+                            .id("sc-history-pop")
+                            .mr_1p5()
+                            .px_2()
+                            .py_1()
+                            .rounded(theme::RADIUS_SM)
+                            .text_xs()
+                            .border_1()
+                            .border_color(p.border)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.hover))
+                            .on_click(|_, _, cx| crate::timeline_view::open(cx))
+                            .child(t!("Geçmiş")),
+                    )
+                })
                 .child(
                     div()
                         .id("sc-clear")
