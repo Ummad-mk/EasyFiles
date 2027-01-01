@@ -1240,6 +1240,18 @@ pub struct Settings {
     /// while still respecting per-app pinned folders (issue 5544).
     /// Off by default to preserve per-app remembered folders.
     pub dialog_auto_jump: bool,
+    /// Opt-in switches for EasyFiles extension tracks (F0-02). All default off so
+    /// disabled modules create no database, register no watcher and start no worker.
+    pub timeline_enabled: bool,
+    pub collections_enabled: bool,
+    pub workspaces_enabled: bool,
+    pub pack_preview_enabled: bool,
+    pub health_enabled: bool,
+    pub sync_enabled: bool,
+    pub flow_preview_enabled: bool,
+    pub content_index_enabled: bool,
+    /// Opt-in experimental ATON content-search engine (`content_aton/`, leaves Tantivy untouched).
+    pub aton_experimental_enabled: bool,
     /// The folders open in easyfiles' windows come into our Open / Save window as tabs (issue 226). Off: only the tab it starts in (issue 7446).
     pub dialog_open_tabs: bool,
     pub sidebar_open: bool,
@@ -2576,6 +2588,15 @@ impl Default for Settings {
             picker_place: None,
             dialog_placement: DialogPlacement::default(),
             dialog_auto_jump: false,
+            timeline_enabled: false,
+            collections_enabled: false,
+            workspaces_enabled: false,
+            pack_preview_enabled: false,
+            health_enabled: false,
+            sync_enabled: false,
+            flow_preview_enabled: false,
+            content_index_enabled: false,
+            aton_experimental_enabled: false,
             dialog_open_tabs: true,
             sidebar_open: true,
             sidebar_rail: false,
@@ -4148,5 +4169,127 @@ mod menu_classic_style_tests {
         let text = toml::to_string_pretty(&s).unwrap();
         assert!(text.contains("classic_style = true"), "{text}");
         assert!(Settings::parse_lenient(&text).unwrap().menu.classic_style);
+    }
+}
+
+#[cfg(test)]
+mod baseline_compatibility_fixture_tests {
+    use super::{NamedSession, Project, SavedSearch, SessionPane, SessionTabMark, Settings, SidebarGroup};
+    use std::path::PathBuf;
+
+    // F0-01 baseline: pin old settings, saved searches, named sessions and projects.
+    #[test]
+    fn old_settings_with_sessions_searches_and_projects_round_trip() {
+        let toml = r#"
+quick_search_typos = false
+session_tabs = ["C:\\Docs", ""]
+session_active = 1
+projects_on = true
+
+[[session_panes]]
+tab = 0
+location = "D:\\Notes"
+active = true
+
+[[session_tab_marks]]
+tab = 0
+pinned = true
+name = "Work"
+
+[[saved_searches]]
+name = "PDF reports"
+query = "ext:pdf report"
+
+[[saved_sessions]]
+name = "Coursework"
+tabs = ["C:\\Uni\\OS", "C:\\Uni\\ML"]
+active = 0
+
+[[saved_sessions.panes]]
+tab = 0
+location = "C:\\Uni\\OS\\Labs"
+active = true
+
+[[saved_sessions.marks]]
+tab = 0
+pinned = true
+name = "OS"
+
+[[projects]]
+name = "Main"
+color = 0x336699
+pinned = ["C:\\Repo"]
+
+[[projects.groups]]
+name = "Docs"
+folders = ["C:\\Repo\\docs"]
+folded = true
+"#;
+        let loaded = Settings::parse_lenient(toml).expect("old fixture parses");
+        assert!(!loaded.quick_search_typos);
+        assert_eq!(loaded.session_tabs, ["C:\\Docs", ""]);
+        assert_eq!(loaded.session_active, 1);
+        assert_eq!(loaded.session_panes, [SessionPane { tab: 0, location: "D:\\Notes".into(), active: true }]);
+        assert_eq!(loaded.session_tab_marks, [SessionTabMark { tab: 0, pinned: true, name: "Work".into() }]);
+        assert_eq!(loaded.saved_searches, [SavedSearch { name: "PDF reports".into(), query: "ext:pdf report".into() }]);
+        assert_eq!(
+            loaded.saved_sessions,
+            [NamedSession {
+                name: "Coursework".into(),
+                tabs: vec!["C:\\Uni\\OS".into(), "C:\\Uni\\ML".into()],
+                panes: vec![SessionPane { tab: 0, location: "C:\\Uni\\OS\\Labs".into(), active: true }],
+                active: 0,
+                marks: vec![SessionTabMark { tab: 0, pinned: true, name: "OS".into() }],
+            }]
+        );
+        assert_eq!(
+            loaded.projects,
+            [Project {
+                name: "Main".into(),
+                color: 0x336699,
+                pinned: vec![PathBuf::from("C:\\Repo")],
+                groups: vec![SidebarGroup { name: "Docs".into(), folders: vec![PathBuf::from("C:\\Repo\\docs")], folded: true }],
+            }]
+        );
+        let saved = toml::to_string_pretty(&loaded).expect("fixture serializes");
+        let back = Settings::parse_lenient(&saved).expect("round-tripped fixture parses");
+        assert_eq!(back.saved_searches, loaded.saved_searches);
+        assert_eq!(back.saved_sessions, loaded.saved_sessions);
+        assert_eq!(back.projects, loaded.projects);
+        assert_eq!(back.session_panes, loaded.session_panes);
+        assert_eq!(back.session_tab_marks, loaded.session_tab_marks);
+    }
+
+    #[test]
+    fn extension_track_switches_default_off_and_round_trip() {
+        let defaults = Settings::default();
+        assert!(!defaults.timeline_enabled);
+        assert!(!defaults.collections_enabled);
+        assert!(!defaults.workspaces_enabled);
+        assert!(!defaults.pack_preview_enabled);
+        assert!(!defaults.health_enabled);
+        assert!(!defaults.sync_enabled);
+        assert!(!defaults.flow_preview_enabled);
+        assert!(!defaults.content_index_enabled);
+        assert!(!defaults.aton_experimental_enabled);
+
+        let unsaid = Settings::parse_lenient("").expect("empty toml parses");
+        assert!(!unsaid.timeline_enabled && !unsaid.sync_enabled && !unsaid.flow_preview_enabled && !unsaid.content_index_enabled && !unsaid.aton_experimental_enabled);
+
+        let on = Settings {
+            timeline_enabled: true,
+            collections_enabled: true,
+            workspaces_enabled: true,
+            pack_preview_enabled: true,
+            health_enabled: true,
+            sync_enabled: true,
+            flow_preview_enabled: true,
+            content_index_enabled: true,
+            aton_experimental_enabled: true,
+            ..Default::default()
+        };
+        let back = Settings::parse_lenient(&toml::to_string_pretty(&on).unwrap()).unwrap();
+        assert!(back.timeline_enabled && back.collections_enabled && back.workspaces_enabled);
+        assert!(back.pack_preview_enabled && back.health_enabled && back.sync_enabled && back.flow_preview_enabled && back.content_index_enabled && back.aton_experimental_enabled);
     }
 }
